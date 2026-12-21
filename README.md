@@ -8,7 +8,7 @@ A minimal Linux container runtime written in C. It uses raw syscalls instead of 
 
 | Phase | Feature | Main syscalls | Status |
 |-------|---------|---------------|--------|
-| 1 | PID, UTS, mount and IPC namespaces | `clone`, `sethostname`, `waitpid` | In progress |
+| 1 | PID, UTS, mount and IPC namespaces | `clone`, `sethostname`, `waitpid` | Done |
 | 2 | Own root filesystem | `mount`, `pivot_root`, `umount2` | Planned |
 | 3 | Resource limits with cgroups v2 | `mkdir`, `open`, `write`, `rmdir` | Planned |
 | 4 | Syscall filter | `prctl`, `seccomp` | Planned |
@@ -35,8 +35,6 @@ mkdir rootfs && sudo tar -xzf $FILE -C rootfs
 ```
 
 ## Build and run
-
-Available once phase 1 is merged:
 
 ```bash
 make
