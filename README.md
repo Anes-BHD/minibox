@@ -10,7 +10,7 @@ A minimal Linux container runtime written in C. It uses raw syscalls instead of 
 |-------|---------|---------------|--------|
 | 1 | PID, UTS, mount and IPC namespaces | `clone`, `sethostname`, `waitpid` | Done |
 | 2 | Own root filesystem | `mount`, `pivot_root`, `umount2` | Done |
-| 3 | Resource limits with cgroups v2 | `mkdir`, `open`, `write`, `rmdir` | Planned |
+| 3 | Resource limits with cgroups v2 | `mkdir`, `open`, `write`, `rmdir` | Done |
 | 4 | Syscall filter | `prctl`, `seccomp` | Planned |
 | 5 | Syscall tracer (mini strace) | `ptrace`, `waitpid` | Planned |
 | 6 | Networking (optional) | `clone` with `CLONE_NEWNET`, netlink | Planned |
@@ -39,6 +39,8 @@ mkdir rootfs && sudo tar -xzf $FILE -C rootfs
 ```bash
 make
 sudo ./build/minibox run ./rootfs /bin/sh
+# with limits: memory, max processes, CPU percent of one core
+sudo ./build/minibox run --mem 64M --pids 50 --cpu 50 ./rootfs /bin/sh
 ```
 
 ## License
