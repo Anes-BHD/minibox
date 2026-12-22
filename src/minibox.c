@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
@@ -14,18 +15,116 @@
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 
-#define STACK_SIZE (1024 * 1024)
+#define STACK_SIZE    (1024 * 1024)
+#define CGROUP_ROOT   "/sys/fs/cgroup"
+#define CGROUP_PARENT CGROUP_ROOT "/minibox"
+
+struct limits {
+    const char *mem;   /* e.g. "64M" */
+    const char *pids;  /* e.g. "20" */
+    const char *cpu;   /* percent of one CPU, e.g. "50" */
+};
 
 struct child_args {
     const char *rootfs;
     char **argv;
+    int sync_r;        /* child waits on this end of the pipe */
+    int sync_w;        /* parent's end, the child must close its copy */
 };
 
+static volatile sig_atomic_t g_child_pid;
+
+/* _exit, not exit: in the child we must not flush buffers copied from the parent */
 __attribute__((noreturn)) static void die(const char *what)
 {
     perror(what);
-    exit(1);
+    _exit(1);
 }
+
+__attribute__((noreturn)) static void usage(const char *prog)
+{
+    fprintf(stderr,
+            "usage: %s run [--mem 64M] [--pids 20] [--cpu 50] <rootfs> <command> [args...]\n",
+            prog);
+    exit(2);
+}
+
+/* ---------- option checks ---------- */
+
+/* 1 to 9 digits, at least one of them not zero */
+static int is_positive(const char *s, size_t n)
+{
+    int nonzero = 0;
+
+    if (n == 0 || n > 9)
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9')
+            return 0;
+        if (s[i] != '0')
+            nonzero = 1;
+    }
+    return nonzero;
+}
+
+static int is_number(const char *s)
+{
+    return is_positive(s, strlen(s));
+}
+
+static int is_size(const char *s)
+{
+    size_t n = strlen(s);
+
+    if (n > 0 && strchr("KMG", s[n - 1]))
+        n--;
+    return is_positive(s, n);
+}
+
+static long cpu_max_percent(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0 ? n : 1) * 100;
+}
+
+/* ---------- small helpers ---------- */
+
+static int make_path(char *out, size_t size, const char *dir, const char *file)
+{
+    int n = snprintf(out, size, "%s/%s", dir, file);
+
+    if (n < 0 || (size_t)n >= size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
+}
+
+static int write_file(const char *path, const char *value)
+{
+    int fd = open(path, O_WRONLY);
+    size_t len = strlen(value), done = 0;
+
+    if (fd == -1)
+        return -1;
+
+    while (done < len) {
+        ssize_t n = write(fd, value + done, len - done);
+        if (n == -1) {
+            if (errno == EINTR)
+                continue;
+            int saved = errno;
+            close(fd);
+            errno = saved;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    close(fd);
+    return 0;
+}
+
+/* ---------- root filesystem (phase 2) ---------- */
 
 /* glibc has no wrapper for pivot_root, so we call the syscall directly */
 static int sys_pivot_root(const char *new_root, const char *put_old)
@@ -37,35 +136,29 @@ static void setup_rootfs(const char *rootfs)
 {
     char old[PATH_MAX];
 
-    /* 1. Make all mounts private so nothing we do leaks to the host */
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == -1)
         die("mount / private");
 
-    /* 2. pivot_root needs the new root to be a mount point: bind it onto itself */
     if (mount(rootfs, rootfs, NULL, MS_BIND | MS_REC, NULL) == -1)
         die("bind mount rootfs");
 
-    /* 3. A folder inside the new root to park the old root in */
-    snprintf(old, sizeof(old), "%s/.pivot_old", rootfs);
+    if (make_path(old, sizeof(old), rootfs, ".pivot_old") == -1)
+        die("rootfs path");
     if (mkdir(old, 0700) == -1 && errno != EEXIST)
         die("mkdir .pivot_old");
 
-    /* 4. Swap: rootfs becomes "/", the old root lands in /.pivot_old */
     if (sys_pivot_root(rootfs, old) == -1)
         die("pivot_root");
     if (chdir("/") == -1)
         die("chdir /");
 
-    /* 5. Cut the old root loose and delete the parking folder */
     if (umount2("/.pivot_old", MNT_DETACH) == -1)
         die("umount old root");
     rmdir("/.pivot_old");
 
-    /* 6. /proc: the container's own view of its processes */
     if (mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) == -1)
         die("mount /proc");
 
-    /* 7. /dev: a small tmpfs with only the devices we choose */
     if (mount("tmpfs", "/dev", "tmpfs", MS_NOSUID, "mode=755") == -1)
         die("mount /dev");
 
@@ -81,9 +174,155 @@ static void setup_rootfs(const char *rootfs)
     }
 }
 
+/* ---------- cgroups v2 (phase 3) ---------- */
+
+static int cg_write(const char *cg, const char *file, const char *value, int required)
+{
+    char path[PATH_MAX];
+
+    if (make_path(path, sizeof(path), cg, file) == -1 || write_file(path, value) == -1) {
+        if (required)
+            fprintf(stderr, "cgroup: cannot write '%s' to %s/%s: %s\n",
+                    value, cg, file, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static int cgroup_setup(const char *cg, const struct limits *lim, pid_t pid)
+{
+    char value[64];
+
+    /* controllers are switched on level by level, from the top down */
+    write_file(CGROUP_ROOT "/cgroup.subtree_control", "+cpu +memory +pids");
+    if (mkdir(CGROUP_PARENT, 0755) == -1 && errno != EEXIST) {
+        fprintf(stderr, "cgroup: mkdir %s: %s\n", CGROUP_PARENT, strerror(errno));
+        return -1;
+    }
+    write_file(CGROUP_PARENT "/cgroup.subtree_control", "+cpu +memory +pids");
+
+    if (mkdir(cg, 0755) == -1) {
+        fprintf(stderr, "cgroup: mkdir %s: %s\n", cg, strerror(errno));
+        return -1;
+    }
+
+    if (lim->mem) {
+        if (cg_write(cg, "memory.max", lim->mem, 1) == -1)
+            return -1;
+        cg_write(cg, "memory.swap.max", "0", 0);  /* no borrowing from the disk */
+    }
+    if (lim->pids && cg_write(cg, "pids.max", lim->pids, 1) == -1)
+        return -1;
+    if (lim->cpu) {
+        /* "quota period": run at most quota microseconds per 100000 */
+        int n = snprintf(value, sizeof(value), "%ld 100000", atol(lim->cpu) * 1000);
+        if (n < 0 || (size_t)n >= sizeof(value))
+            return -1;
+        if (cg_write(cg, "cpu.max", value, 1) == -1)
+            return -1;
+    }
+
+    /* last step: move the child into the cgroup */
+    snprintf(value, sizeof(value), "%d", pid);
+    return cg_write(cg, "cgroup.procs", value, 1);
+}
+
+/* value of a cgroup file: the first number, or the number after "key " */
+static long read_stat(const char *cg, const char *file, const char *key)
+{
+    char path[PATH_MAX], buf[2048];
+    const char *p = buf;
+
+    if (make_path(path, sizeof(path), cg, file) == -1)
+        return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd == -1)
+        return -1;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = '\0';
+
+    if (key) {
+        size_t klen = strlen(key);
+        const char *line = buf;
+
+        p = NULL;
+        while (line && *line) {
+            if (strncmp(line, key, klen) == 0 && line[klen] == ' ') {
+                p = line + klen + 1;
+                break;
+            }
+            line = strchr(line, '\n');
+            if (line)
+                line++;
+        }
+        if (!p)
+            return -1;
+    }
+    return atol(p);
+}
+
+static void report(const char *cg)
+{
+    long pids = read_stat(cg, "pids.peak", NULL);
+    long mem  = read_stat(cg, "memory.peak", NULL);
+    long cpu  = read_stat(cg, "cpu.stat", "usage_usec");
+    long thr  = read_stat(cg, "cpu.stat", "nr_throttled");
+    long oom  = read_stat(cg, "memory.events", "oom_kill");
+
+    printf("[parent] summary:");
+    if (pids >= 0)
+        printf(" peak_processes=%ld", pids);
+    if (mem >= 0)
+        printf(" peak_memory=%ldKiB", mem / 1024);
+    if (cpu >= 0)
+        printf(" cpu_time=%ldms", cpu / 1000);
+    if (thr >= 0)
+        printf(" throttled=%ld", thr);
+    printf("\n");
+    if (oom > 0)
+        printf("[parent] the kernel OOM-killed %ld process(es) in this container\n", oom);
+    fflush(stdout);
+}
+
+static void cgroup_cleanup(const char *cg)
+{
+    cg_write(cg, "cgroup.kill", "1", 0);  /* kill anything left inside (kernel 5.14+) */
+
+    /* a cgroup folder can only be removed when it is empty */
+    for (int i = 0; i < 50; i++) {
+        if (rmdir(cg) == 0 || errno == ENOENT)
+            return;
+        usleep(10000);
+    }
+    fprintf(stderr, "warning: could not remove %s: %s\n", cg, strerror(errno));
+}
+
+/* ---------- the child and the parent ---------- */
+
+/*
+ * PID 1 of a namespace ignores signals it has no handler for, so a polite
+ * SIGINT or SIGTERM would do nothing. SIGKILL cannot be ignored.
+ */
+static void kill_container(int sig)
+{
+    (void)sig;
+    if (g_child_pid > 0)
+        kill(g_child_pid, SIGKILL);
+}
+
 static int child_main(void *arg)
 {
     struct child_args *a = arg;
+    char go;
+
+    /* wait at the starting line until the parent has set up the cgroup */
+    close(a->sync_w);
+    if (read(a->sync_r, &go, 1) != 1)
+        return 1;  /* the parent gave up */
+    close(a->sync_r);
 
     if (sethostname("minibox", strlen("minibox")) == -1)
         die("sethostname");
@@ -100,28 +339,97 @@ static int child_main(void *arg)
 
 int main(int argc, char **argv)
 {
-    if (argc < 4 || strcmp(argv[1], "run") != 0) {
-        fprintf(stderr, "usage: %s run <rootfs> <command> [args...]\n", argv[0]);
-        return 2;
+    struct limits lim = { NULL, NULL, NULL };
+    int i = 1;
+
+    if (argc < 2 || strcmp(argv[i], "run") != 0)
+        usage(argv[0]);
+    i++;
+
+    while (i < argc && strncmp(argv[i], "--", 2) == 0) {
+        if (i + 1 >= argc)
+            usage(argv[0]);
+        if (strcmp(argv[i], "--mem") == 0 && is_size(argv[i + 1]))
+            lim.mem = argv[i + 1];
+        else if (strcmp(argv[i], "--pids") == 0 && is_number(argv[i + 1]))
+            lim.pids = argv[i + 1];
+        else if (strcmp(argv[i], "--cpu") == 0 && is_number(argv[i + 1])
+                 && atol(argv[i + 1]) <= cpu_max_percent())
+            lim.cpu = argv[i + 1];
+        else {
+            fprintf(stderr,
+                    "bad option or value: %s %s\n"
+                    "(values must be positive; --cpu is a percent from 1 to %ld)\n",
+                    argv[i], argv[i + 1], cpu_max_percent());
+            return 2;
+        }
+        i += 2;
     }
+    if (argc - i < 2)
+        usage(argv[0]);
 
     char *stack = mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (stack == MAP_FAILED)
         die("mmap");
 
-    struct child_args args = { .rootfs = argv[2], .argv = &argv[3] };
+    int sync_pipe[2];
+    if (pipe2(sync_pipe, O_CLOEXEC) == -1)
+        die("pipe2");
+
+    struct child_args args = {
+        .rootfs = argv[i],
+        .argv   = &argv[i + 1],
+        .sync_r = sync_pipe[0],
+        .sync_w = sync_pipe[1],
+    };
     int flags = CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC | SIGCHLD;
 
     pid_t pid = clone(child_main, stack + STACK_SIZE, flags, &args);
     if (pid == -1)
         die("clone (are you root?)");
+    close(sync_pipe[0]);
+
+    /* Ctrl+C or kill on minibox must also stop the container */
+    g_child_pid = pid;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = kill_container;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    char cg[PATH_MAX];
+    int n = snprintf(cg, sizeof(cg), CGROUP_PARENT "/%d", pid);
+    int path_ok = (n > 0 && (size_t)n < sizeof(cg));
+    int ok = path_ok;
+
+    /* set the rules, then tell the child "go" (or just hang up if it failed) */
+    if (ok)
+        ok = (cgroup_setup(cg, &lim, pid) == 0);
+    if (ok && write(sync_pipe[1], "1", 1) != 1)
+        ok = 0;
+    close(sync_pipe[1]);
 
     printf("[parent] child's pid on the host: %d\n", pid);
+    if (ok)
+        printf("[parent] cgroup: %s\n", cg);
+    fflush(stdout);
 
     int status;
     if (waitpid(pid, &status, 0) == -1)
         die("waitpid");
+
+    /* clean up even if setup failed halfway: the folder may already exist */
+    if (path_ok) {
+        if (ok)
+            report(cg);
+        cgroup_cleanup(cg);
+    }
+
+    if (!ok)
+        return 1;
     if (WIFEXITED(status))
         return WEXITSTATUS(status);
     if (WIFSIGNALED(status))
