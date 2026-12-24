@@ -13,7 +13,7 @@ A minimal Linux container runtime written in C. It uses raw syscalls instead of 
 | 3 | Resource limits with cgroups v2 | `mkdir`, `open`, `write`, `rmdir` | Done |
 | 4 | Syscall filter | `prctl`, `seccomp` | Done |
 | 5 | Syscall tracer (mini strace) | `ptrace`, `waitpid` | Done |
-| 6 | Networking (optional) | `clone` with `CLONE_NEWNET`, netlink | Planned |
+| 6 | Networking (optional) | `clone` with `CLONE_NEWNET`, netlink | Done |
 
 ## Requirements
 
@@ -45,7 +45,25 @@ sudo ./build/minibox run --mem 64M --pids 50 --cpu 50 ./rootfs /bin/sh
 sudo ./build/minibox run --no-seccomp ./rootfs /bin/sh
 # watch every syscall the container makes (like strace)
 sudo ./build/minibox run --trace ./rootfs /bin/echo hi
+# give the container a network card (eth0 10.200.0.x, bridge minibox0 on the host)
+sudo ./build/minibox run --net ./rootfs /bin/sh
 ```
+
+## Networking
+
+Every container gets its own network namespace. By default it only has `lo`.
+With `--net` it also gets `eth0` (10.200.0.x), connected to a bridge called
+`minibox0` (10.200.0.1) on the host, so the host and other containers can reach it.
+
+Internet access is opt-in and done by hand with NAT on the host:
+
+```bash
+sudo sysctl -w net.ipv4.ip_forward=1
+sudo iptables -t nat -A POSTROUTING -s 10.200.0.0/24 ! -o minibox0 -j MASQUERADE
+echo "nameserver 1.1.1.1" | sudo tee rootfs/etc/resolv.conf
+```
+
+The bridge stays after the container exits. Remove it with `sudo ip link del minibox0`.
 
 ## License
 
