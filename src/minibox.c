@@ -6,6 +6,8 @@
 #include <sched.h>
 #include <seccomp.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,9 +15,12 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
+#include <linux/ptrace.h>   /* after <sys/ptrace.h>: it adds struct ptrace_syscall_info */
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #define STACK_SIZE    (1024 * 1024)
@@ -35,6 +40,7 @@ struct child_args {
     int sync_w;        /* parent's end, the child must close its copy */
     int keep_caps;     /* demo switch: do NOT drop capabilities */
     int no_seccomp;    /* demo switch: do NOT install the syscall filter */
+    int trace;         /* let the parent watch every syscall (--trace) */
 };
 
 static volatile sig_atomic_t g_child_pid;
@@ -50,7 +56,7 @@ __attribute__((noreturn)) static void usage(const char *prog)
 {
     fprintf(stderr,
             "usage: %s run [--mem 64M] [--pids 20] [--cpu 50] [--keep-caps] [--no-seccomp]\n"
-            "              <rootfs> <command> [args...]\n"
+            "              [--trace] <rootfs> <command> [args...]\n"
             "--keep-caps and --no-seccomp switch a protection OFF. They exist only to\n"
             "demonstrate what each layer does.\n",
             prog);
@@ -452,6 +458,394 @@ static void sandbox(int keep_caps, int no_seccomp)
     fflush(stdout);
 }
 
+/* ---------- tracer: a tiny strace (phase 5) ---------- */
+
+#define MAX_TRACEES 512
+#define STR_MAX     32    /* longest string or buffer we print */
+
+/* what we know about one syscall, so we can print its arguments */
+struct sc_info {
+    const char *name;
+    int nargs;          /* how many arguments to print */
+    unsigned str_mask;  /* bit n set: argument n points to a text string */
+    int buf_arg;        /* >= 0: this argument points to a buffer, the next one is its length */
+};
+
+#define S(n) (1u << (n))
+
+static const struct sc_info sc_table[] = {
+    { "read", 3, 0, -1 },          { "write", 3, 0, 1 },
+    { "readv", 3, 0, -1 },         { "writev", 3, 0, -1 },
+    { "pread64", 4, 0, -1 },       { "pwrite64", 4, 0, -1 },
+    { "lseek", 3, 0, -1 },         { "close", 1, 0, -1 },
+    { "open", 3, S(0), -1 },       { "openat", 4, S(1), -1 },
+    { "stat", 2, S(0), -1 },       { "lstat", 2, S(0), -1 },
+    { "fstat", 2, 0, -1 },         { "newfstatat", 4, S(1), -1 },
+    { "statx", 5, S(1), -1 },      { "access", 2, S(0), -1 },
+    { "faccessat", 3, S(1), -1 },  { "faccessat2", 4, S(1), -1 },
+    { "execve", 3, S(0), -1 },     { "chdir", 1, S(0), -1 },
+    { "getcwd", 2, 0, -1 },        { "mkdir", 2, S(0), -1 },
+    { "rmdir", 1, S(0), -1 },      { "unlink", 1, S(0), -1 },
+    { "unlinkat", 3, S(1), -1 },   { "rename", 2, S(0) | S(1), -1 },
+    { "readlink", 3, S(0), -1 },   { "readlinkat", 4, S(1), -1 },
+    { "chmod", 2, S(0), -1 },      { "chown", 3, S(0), -1 },
+    { "getdents64", 3, 0, -1 },    { "umask", 1, 0, -1 },
+    { "mount", 5, S(0) | S(1) | S(2), -1 },
+    { "umount2", 2, S(0), -1 },    { "sethostname", 2, 0, 0 },
+    { "pivot_root", 2, S(0) | S(1), -1 },
+    { "dup", 1, 0, -1 },           { "dup2", 2, 0, -1 },
+    { "dup3", 3, 0, -1 },          { "pipe", 1, 0, -1 },
+    { "pipe2", 2, 0, -1 },         { "fcntl", 3, 0, -1 },
+    { "ioctl", 3, 0, -1 },         { "poll", 3, 0, -1 },
+    { "brk", 1, 0, -1 },           { "mmap", 6, 0, -1 },
+    { "munmap", 2, 0, -1 },        { "mprotect", 3, 0, -1 },
+    { "madvise", 3, 0, -1 },       { "getpid", 0, 0, -1 },
+    { "getppid", 0, 0, -1 },       { "gettid", 0, 0, -1 },
+    { "getuid", 0, 0, -1 },        { "geteuid", 0, 0, -1 },
+    { "getgid", 0, 0, -1 },        { "getegid", 0, 0, -1 },
+    { "getgroups", 2, 0, -1 },     { "setpgid", 2, 0, -1 },
+    { "getpgid", 1, 0, -1 },       { "setsid", 0, 0, -1 },
+    { "clone", 5, 0, -1 },         { "fork", 0, 0, -1 },
+    { "vfork", 0, 0, -1 },         { "wait4", 4, 0, -1 },
+    { "kill", 2, 0, -1 },          { "tgkill", 3, 0, -1 },
+    { "exit", 1, 0, -1 },          { "exit_group", 1, 0, -1 },
+    { "rt_sigaction", 4, 0, -1 },  { "rt_sigprocmask", 4, 0, -1 },
+    { "rt_sigreturn", 0, 0, -1 },  { "nanosleep", 2, 0, -1 },
+    { "clock_nanosleep", 4, 0, -1 }, { "clock_gettime", 2, 0, -1 },
+    { "gettimeofday", 2, 0, -1 },  { "uname", 1, 0, -1 },
+    { "getrandom", 3, 0, -1 },     { "prlimit64", 4, 0, -1 },
+    { "prctl", 5, 0, -1 },         { "arch_prctl", 2, 0, -1 },
+    { "set_tid_address", 1, 0, -1 }, { "set_robust_list", 2, 0, -1 },
+    { "futex", 6, 0, -1 },         { "rseq", 4, 0, -1 },
+    { "socket", 3, 0, -1 },        { "connect", 3, 0, -1 },
+};
+
+/* one slot per process or thread being watched */
+struct tracee {
+    pid_t pid;        /* the pid on the host; 0 = free slot */
+    int nspid;        /* the pid inside the container: what the program itself sees */
+    int pending;      /* we printed the start of a syscall and wait for its result */
+    char line[256];
+};
+
+static struct tracee tracees[MAX_TRACEES];
+
+static struct tracee *tracee_get(pid_t pid, int *is_new)
+{
+    struct tracee *free_slot = NULL;
+
+    for (int i = 0; i < MAX_TRACEES; i++) {
+        if (tracees[i].pid == pid) {
+            *is_new = 0;
+            return &tracees[i];
+        }
+        if (tracees[i].pid == 0 && free_slot == NULL)
+            free_slot = &tracees[i];
+    }
+    if (free_slot != NULL) {
+        memset(free_slot, 0, sizeof(*free_slot));
+        free_slot->pid = pid;
+        free_slot->nspid = pid;
+    }
+    *is_new = 1;
+    return free_slot;
+}
+
+/* /proc/<pid>/status has a line "NSpid: <host pid> <pid inside the container>" */
+static int ns_pid(pid_t pid)
+{
+    char path[64], line[256];
+    int result = pid;
+
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE *f = fopen(path, "r");
+    if (f == NULL)
+        return result;
+    while (fgets(line, sizeof(line), f) != NULL) {
+        if (strncmp(line, "NSpid:", 6) == 0) {
+            char *last_tab = strrchr(line, '\t');
+            if (last_tab != NULL)
+                result = atoi(last_tab + 1);
+            break;
+        }
+    }
+    fclose(f);
+    return result;
+}
+
+static const char *errno_name(int e)
+{
+    switch (e) {
+#define E(x) case x: return #x
+    E(EPERM); E(ENOENT); E(ESRCH); E(EINTR); E(EIO); E(ENXIO); E(E2BIG); E(ENOEXEC);
+    E(EBADF); E(ECHILD); E(EAGAIN); E(ENOMEM); E(EACCES); E(EFAULT); E(EBUSY);
+    E(EEXIST); E(EXDEV); E(ENODEV); E(ENOTDIR); E(EISDIR); E(EINVAL); E(ENFILE);
+    E(EMFILE); E(ENOTTY); E(EFBIG); E(ENOSPC); E(ESPIPE); E(EROFS); E(EPIPE);
+    E(ERANGE); E(ENOSYS); E(ENOTEMPTY); E(ELOOP);
+#undef E
+    default: return "E?";
+    }
+}
+
+/* append formatted text to buf, never past its end */
+__attribute__((format(printf, 4, 5)))
+static void addf(char *buf, size_t size, size_t *len, const char *fmt, ...)
+{
+    if (*len >= size - 1)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *len, size - *len, fmt, ap);
+    va_end(ap);
+    if (n > 0)
+        *len += (size_t)n;
+    if (*len > size - 1)
+        *len = size - 1;
+}
+
+/* small numbers in decimal (fds, sizes, -100), big ones in hex (addresses) */
+static void add_number(char *buf, size_t size, size_t *len, unsigned long long v)
+{
+    long long sv = (long long)v;
+
+    if (sv >= -65536 && sv <= 65535)
+        addf(buf, size, len, "%lld", sv);
+    else
+        addf(buf, size, len, "%#llx", v);
+}
+
+/*
+ * Print the text the tracee's pointer points to. The tracee lives in its own
+ * memory, so we cannot just read the pointer: we ask the kernel to copy bytes
+ * out of the other process (process_vm_readv).
+ * want < 0: a C string, stop at the first zero byte. want >= 0: exactly that many bytes.
+ */
+static void add_string(char *buf, size_t size, size_t *len, pid_t pid,
+                       unsigned long long addr, long want)
+{
+    unsigned char mem[STR_MAX];
+    size_t n = (want < 0 || want > STR_MAX) ? STR_MAX : (size_t)want;
+
+    if (addr == 0) {
+        addf(buf, size, len, "NULL");
+        return;
+    }
+    if (n == 0) {
+        addf(buf, size, len, "\"\"");
+        return;
+    }
+
+    struct iovec local  = { mem, n };
+    struct iovec remote = { (void *)(uintptr_t)addr, n };
+    ssize_t got = process_vm_readv(pid, &local, 1, &remote, 1, 0);
+    if (got <= 0) {
+        addf(buf, size, len, "%#llx", addr);   /* unreadable: show the raw pointer */
+        return;
+    }
+
+    size_t shown = (size_t)got;
+    int cut = 0;
+    if (want < 0) {
+        const unsigned char *zero = memchr(mem, 0, shown);
+        if (zero != NULL)
+            shown = (size_t)(zero - mem);
+        else if (shown == STR_MAX)
+            cut = 1;
+    } else if ((size_t)want > shown) {
+        cut = 1;
+    }
+
+    addf(buf, size, len, "\"");
+    for (size_t i = 0; i < shown; i++) {
+        unsigned char c = mem[i];
+        if (c == '\n')
+            addf(buf, size, len, "\\n");
+        else if (c == '\t')
+            addf(buf, size, len, "\\t");
+        else if (c == '"' || c == '\\')
+            addf(buf, size, len, "\\%c", c);
+        else if (c >= 32 && c < 127)
+            addf(buf, size, len, "%c", c);
+        else
+            addf(buf, size, len, "\\x%02x", c);
+    }
+    addf(buf, size, len, cut ? "\"..." : "\"");
+}
+
+/* turn "syscall number + 6 raw numbers" into text like: openat(AT_FDCWD, "/etc/passwd", 0, 0) */
+static void describe_entry(pid_t pid, unsigned long long nr, const unsigned long long *args,
+                           char *line, size_t size)
+{
+    size_t len = 0;
+    char *name = seccomp_syscall_resolve_num_arch(seccomp_arch_native(), (int)nr);
+
+    line[0] = '\0';
+    if (name == NULL) {
+        addf(line, size, &len, "syscall_%llu(...)", nr);
+        return;
+    }
+
+    const struct sc_info *si = NULL;
+    for (size_t i = 0; i < sizeof(sc_table) / sizeof(sc_table[0]); i++) {
+        if (strcmp(sc_table[i].name, name) == 0) {
+            si = &sc_table[i];
+            break;
+        }
+    }
+    if (si == NULL) {  /* a real strace knows all ~400; we know the common ones */
+        addf(line, size, &len, "%s(...)", name);
+        free(name);
+        return;
+    }
+
+    addf(line, size, &len, "%s(", name);
+    for (int i = 0; i < si->nargs; i++) {
+        if (i > 0)
+            addf(line, size, &len, ", ");
+        if (si->buf_arg == i)
+            add_string(line, size, &len, pid, args[i], (long)args[i + 1]);
+        else if (si->str_mask & S(i))
+            add_string(line, size, &len, pid, args[i], -1);
+        else if (i == 0 && si->str_mask == S(1) && (int)args[0] == AT_FDCWD)
+            addf(line, size, &len, "AT_FDCWD");   /* the "...at" family: arg 0 is a directory fd */
+        else
+            add_number(line, size, &len, args[i]);
+    }
+    addf(line, size, &len, ")");
+    free(name);
+}
+
+static void add_result(char *line, size_t size, long long rval, int is_error)
+{
+    size_t len = strlen(line);
+
+    if (is_error && -rval >= 512)                 /* the kernel will restart the call itself */
+        addf(line, size, &len, " = ? (restarted)");
+    else if (is_error)
+        addf(line, size, &len, " = -1 %s (%s)", errno_name((int)-rval), strerror((int)-rval));
+    else {
+        addf(line, size, &len, " = ");
+        add_number(line, size, &len, (unsigned long long)rval);
+    }
+}
+
+static void emit(int id, const char *text)
+{
+    dprintf(STDERR_FILENO, "[pid %d] %s\n", id, text);
+}
+
+/*
+ * The tracee stops twice per syscall: once when it asks (entry), once when the
+ * kernel has answered (exit). We print the whole line when the answer is in.
+ */
+static void on_syscall_stop(pid_t pid, struct tracee *t)
+{
+    struct ptrace_syscall_info info;
+
+    if (ptrace(PTRACE_GET_SYSCALL_INFO, pid, (void *)sizeof(info), &info) == -1)
+        die("PTRACE_GET_SYSCALL_INFO (needs kernel 5.3 or newer)");
+    if (t == NULL)
+        return;
+
+    if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
+        describe_entry(pid, info.entry.nr, info.entry.args, t->line, sizeof(t->line));
+        t->pending = 1;
+    } else if (info.op == PTRACE_SYSCALL_INFO_EXIT && t->pending) {
+        add_result(t->line, sizeof(t->line), info.exit.rval, info.exit.is_error);
+        emit(t->nspid, t->line);
+        t->pending = 0;
+    }
+}
+
+/*
+ * Replaces the plain waitpid() of the parent. Returns the exit status of the
+ * container's first process, like waitpid() would.
+ */
+static int trace_loop(pid_t main_pid)
+{
+    int st;
+    const int options = PTRACE_O_TRACESYSGOOD |  /* mark syscall stops as SIGTRAP|0x80 */
+                        PTRACE_O_TRACEEXEC    |  /* report execve as its own event */
+                        PTRACE_O_TRACEFORK    |  /* follow children made by fork... */
+                        PTRACE_O_TRACEVFORK   |  /* ...vfork... */
+                        PTRACE_O_TRACECLONE   |  /* ...and clone (threads) */
+                        PTRACE_O_EXITKILL;       /* if minibox dies, the tracees die too */
+
+    /* the first stop: the child has just exec'd the user's command */
+    if (waitpid(main_pid, &st, __WALL) == -1)
+        die("waitpid");
+    if (!WIFSTOPPED(st))
+        return st;   /* it died before it got to run the command */
+    if (ptrace(PTRACE_SETOPTIONS, main_pid, 0, (void *)(long)options) == -1)
+        die("PTRACE_SETOPTIONS");
+
+    dprintf(STDERR_FILENO,
+            "[trace] \"[pid N]\" is the pid inside the container; the command's first "
+            "syscalls come next\n");
+    int first_sig = WSTOPSIG(st) == SIGTRAP ? 0 : WSTOPSIG(st);
+    if (ptrace(PTRACE_SYSCALL, main_pid, 0, (void *)(long)first_sig) == -1)
+        die("PTRACE_SYSCALL");
+
+    int main_status = 1 << 8;   /* "exit code 1", in case we never learn the real one */
+
+    for (;;) {
+        pid_t w = waitpid(-1, &st, __WALL);   /* any tracee, process or thread */
+        if (w == -1) {
+            if (errno == EINTR)
+                continue;
+            break;                            /* ECHILD: nobody is left */
+        }
+
+        int is_new;
+        struct tracee *t = tracee_get(w, &is_new);
+        if (t != NULL && is_new)
+            t->nspid = ns_pid(w);
+        int id = t != NULL ? t->nspid : w;
+
+        if (WIFEXITED(st) || WIFSIGNALED(st)) {
+            char text[64];
+            if (t != NULL && t->pending) {
+                size_t len = strlen(t->line);
+                addf(t->line, sizeof(t->line), &len, " = ?");
+                emit(id, t->line);
+            }
+            if (WIFEXITED(st))
+                snprintf(text, sizeof(text), "+++ exited with %d +++", WEXITSTATUS(st));
+            else
+                snprintf(text, sizeof(text), "+++ killed by SIG%s +++",
+                         sigabbrev_np(WTERMSIG(st)));
+            emit(id, text);
+            if (w == main_pid)
+                main_status = st;
+            if (t != NULL)
+                t->pid = 0;                   /* free the slot */
+            continue;
+        }
+        if (!WIFSTOPPED(st))
+            continue;
+
+        int sig = WSTOPSIG(st);
+        int inject = 0;                       /* the signal to hand over when we resume it */
+
+        if (sig == (SIGTRAP | 0x80)) {
+            on_syscall_stop(w, t);
+        } else if (sig == SIGTRAP && (st >> 16) != 0) {
+            /* a ptrace event (fork, clone, exec): the syscall line tells the story */
+        } else if (sig == SIGSTOP && (is_new || t == NULL)) {
+            /* every new process or thread starts with a SIGSTOP; swallow it */
+        } else {
+            char text[64];
+            snprintf(text, sizeof(text), "--- SIG%s ---", sigabbrev_np(sig));
+            emit(id, text);
+            inject = sig;                     /* a real signal: deliver it unchanged */
+        }
+
+        if (ptrace(PTRACE_SYSCALL, w, 0, (void *)(long)inject) == -1 && errno != ESRCH)
+            die("PTRACE_SYSCALL");
+    }
+    return main_status;
+}
+
 /* ---------- the child and the parent ---------- */
 
 /*
@@ -484,6 +878,14 @@ static int child_main(void *arg)
     printf("[child] my pid inside the namespace: %d\n", getpid());
     fflush(stdout);
 
+    /*
+     * "Please let my parent watch me." It must come before sandbox(): once
+     * the syscall filter is on, ptrace() is not on the allowed list.
+     * The first stop happens by itself when we exec the user's command.
+     */
+    if (a->trace && ptrace(PTRACE_TRACEME, 0, 0, 0) == -1)
+        die("PTRACE_TRACEME");
+
     sandbox(a->keep_caps, a->no_seccomp);
 
     execvp(a->argv[0], a->argv);
@@ -494,7 +896,7 @@ static int child_main(void *arg)
 int main(int argc, char **argv)
 {
     struct limits lim = { NULL, NULL, NULL };
-    int keep_caps = 0, no_seccomp = 0;
+    int keep_caps = 0, no_seccomp = 0, trace = 0;
     int i = 1;
 
     if (argc < 2 || strcmp(argv[i], "run") != 0)
@@ -510,6 +912,11 @@ int main(int argc, char **argv)
         }
         if (strcmp(argv[i], "--no-seccomp") == 0) {
             no_seccomp = 1;
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "--trace") == 0) {
+            trace = 1;
             i++;
             continue;
         }
@@ -550,6 +957,7 @@ int main(int argc, char **argv)
         .sync_w = sync_pipe[1],
         .keep_caps = keep_caps,
         .no_seccomp = no_seccomp,
+        .trace = trace,
     };
     int flags = CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC | SIGCHLD;
 
@@ -586,7 +994,9 @@ int main(int argc, char **argv)
     fflush(stdout);
 
     int status;
-    if (waitpid(pid, &status, 0) == -1)
+    if (trace)
+        status = trace_loop(pid);
+    else if (waitpid(pid, &status, 0) == -1)
         die("waitpid");
 
     /* clean up even if setup failed halfway: the folder may already exist */
