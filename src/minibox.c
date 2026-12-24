@@ -2,7 +2,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/capability.h>
 #include <sched.h>
+#include <seccomp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +12,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -30,6 +33,8 @@ struct child_args {
     char **argv;
     int sync_r;        /* child waits on this end of the pipe */
     int sync_w;        /* parent's end, the child must close its copy */
+    int keep_caps;     /* demo switch: do NOT drop capabilities */
+    int no_seccomp;    /* demo switch: do NOT install the syscall filter */
 };
 
 static volatile sig_atomic_t g_child_pid;
@@ -44,7 +49,10 @@ __attribute__((noreturn)) static void die(const char *what)
 __attribute__((noreturn)) static void usage(const char *prog)
 {
     fprintf(stderr,
-            "usage: %s run [--mem 64M] [--pids 20] [--cpu 50] <rootfs> <command> [args...]\n",
+            "usage: %s run [--mem 64M] [--pids 20] [--cpu 50] [--keep-caps] [--no-seccomp]\n"
+            "              <rootfs> <command> [args...]\n"
+            "--keep-caps and --no-seccomp switch a protection OFF. They exist only to\n"
+            "demonstrate what each layer does.\n",
             prog);
     exit(2);
 }
@@ -300,6 +308,150 @@ static void cgroup_cleanup(const char *cg)
     fprintf(stderr, "warning: could not remove %s: %s\n", cg, strerror(errno));
 }
 
+/* ---------- sandbox (phase 4) ---------- */
+
+/*
+ * The syscalls the container may use. Everything else answers EPERM.
+ * There are no sockets on purpose: until phase 6 the container shares the
+ * host network, so it must not be able to talk to it.
+ * Names that do not exist on this CPU type are skipped (see install_seccomp).
+ */
+static const char *const allowed_syscalls[] = {
+    /* reading and writing */
+    "read", "write", "readv", "writev", "pread64", "pwrite64", "preadv", "pwritev",
+    "preadv2", "pwritev2", "lseek", "sendfile", "copy_file_range", "splice", "tee",
+    /* opening, closing, duplicating */
+    "open", "openat", "openat2", "creat", "close", "close_range",
+    "dup", "dup2", "dup3", "pipe", "pipe2", "fcntl", "flock", "ioctl",
+    /* sizes, syncing */
+    "fsync", "fdatasync", "ftruncate", "truncate", "fallocate", "fadvise64",
+    /* looking at files and directories */
+    "stat", "fstat", "lstat", "newfstatat", "statx", "access", "faccessat", "faccessat2",
+    "readlink", "readlinkat", "getdents", "getdents64", "getcwd", "chdir", "fchdir",
+    "statfs", "fstatfs",
+    /* creating and changing files and directories */
+    "mkdir", "mkdirat", "rmdir", "rename", "renameat", "renameat2", "link", "linkat",
+    "unlink", "unlinkat", "symlink", "symlinkat", "chmod", "fchmod", "fchmodat",
+    "chown", "fchown", "lchown", "fchownat", "umask",
+    "utime", "utimes", "utimensat", "futimesat",
+    /* waiting for things */
+    "select", "pselect6", "poll", "ppoll", "epoll_create", "epoll_create1", "epoll_ctl",
+    "epoll_wait", "epoll_pwait", "epoll_pwait2", "eventfd", "eventfd2",
+    "inotify_init", "inotify_init1", "inotify_add_watch", "inotify_rm_watch",
+    "timerfd_create", "timerfd_settime", "timerfd_gettime", "signalfd", "signalfd4",
+    /* memory */
+    "brk", "mmap", "munmap", "mremap", "mprotect", "madvise", "msync", "mincore",
+    "mlock", "munlock",
+    /* processes and threads (clone and clone3 have their own rules) */
+    "fork", "vfork", "execve", "exit", "exit_group", "wait4", "waitid",
+    "kill", "tkill", "tgkill", "getpid", "getppid", "gettid",
+    "getpgid", "getpgrp", "setpgid", "getsid", "setsid",
+    "getuid", "geteuid", "getgid", "getegid", "getgroups", "getresuid", "getresgid",
+    "getpriority", "setpriority", "getrlimit", "setrlimit", "prlimit64", "getrusage",
+    "prctl", "arch_prctl", "set_tid_address", "set_robust_list", "get_robust_list",
+    "futex", "rseq", "getcpu", "capget",
+    "sched_yield", "sched_getaffinity", "sched_setaffinity", "sched_getscheduler",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min",
+    /* signals */
+    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "rt_sigpending", "rt_sigsuspend",
+    "rt_sigtimedwait", "sigaltstack", "pause", "alarm", "setitimer", "getitimer",
+    /* time and system information */
+    "nanosleep", "clock_nanosleep", "clock_gettime", "clock_getres", "gettimeofday",
+    "time", "times", "getrandom", "uname", "sysinfo", "restart_syscall",
+};
+
+/* libseccomp returns a negative errno value instead of setting errno */
+__attribute__((noreturn)) static void seccomp_die(const char *what, int rc)
+{
+    fprintf(stderr, "%s: %s\n", what, strerror(-rc));
+    _exit(1);
+}
+
+static void drop_capabilities(void)
+{
+    /* 1. Empty the bounding set: no program started from now on can ever get a capability. */
+    for (int cap = 0; cap < 64; cap++) {
+        if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) == -1) {
+            if (errno == EINVAL)  /* past the last capability this kernel knows */
+                break;
+            die("PR_CAPBSET_DROP");
+        }
+    }
+
+    /* 2. Empty this process's own sets too (effective, permitted, inheritable). */
+    struct __user_cap_header_struct hdr;
+    struct __user_cap_data_struct data[2];
+    memset(&hdr, 0, sizeof(hdr));
+    memset(data, 0, sizeof(data));
+    hdr.version = _LINUX_CAPABILITY_VERSION_3;
+    if (syscall(SYS_capset, &hdr, data) == -1)
+        die("capset");
+}
+
+static int install_seccomp(void)
+{
+    /* the default answer for every syscall that is not on the list */
+    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ERRNO(EPERM));
+    if (ctx == NULL)
+        seccomp_die("seccomp_init", -ENOMEM);
+
+    int rc, count = 0;
+
+    for (size_t i = 0; i < sizeof(allowed_syscalls) / sizeof(allowed_syscalls[0]); i++) {
+        int nr = seccomp_syscall_resolve_name(allowed_syscalls[i]);
+        if (nr < 0)
+            continue;  /* this name does not exist on this CPU type */
+        rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, nr, 0);
+        if (rc < 0)
+            seccomp_die(allowed_syscalls[i], rc);
+        count++;
+    }
+
+    /* clone is allowed only if it asks for no new namespace: fork and threads are fine */
+    const scmp_datum_t ns_flags = CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS |
+                                  CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
+    rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(clone), 1,
+                          SCMP_A0(SCMP_CMP_MASKED_EQ, ns_flags, 0));
+    if (rc < 0)
+        seccomp_die("clone rule", rc);
+    count++;
+
+    /*
+     * clone3 passes its flags inside a struct, which a filter cannot read.
+     * "Not implemented" makes libc fall back to plain clone, which we can check.
+     */
+    rc = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(ENOSYS), SCMP_SYS(clone3), 0);
+    if (rc < 0)
+        seccomp_die("clone3 rule", rc);
+
+    rc = seccomp_load(ctx);
+    if (rc < 0)
+        seccomp_die("seccomp_load", rc);
+    seccomp_release(ctx);
+    return count;
+}
+
+/* the last thing the child does before it becomes the user's command */
+static void sandbox(int keep_caps, int no_seccomp)
+{
+    /* no exec can gain privileges from now on (setuid files, file capabilities) */
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == -1)
+        die("PR_SET_NO_NEW_PRIVS");
+
+    if (!keep_caps)
+        drop_capabilities();
+
+    int allowed = no_seccomp ? 0 : install_seccomp();
+
+    printf("[child] sandbox: no_new_privs=on capabilities=%s",
+           keep_caps ? "KEPT (demo)" : "dropped");
+    if (no_seccomp)
+        printf(" seccomp=OFF (demo)\n");
+    else
+        printf(" seccomp=on (%d syscalls allowed)\n", allowed);
+    fflush(stdout);
+}
+
 /* ---------- the child and the parent ---------- */
 
 /*
@@ -332,6 +484,8 @@ static int child_main(void *arg)
     printf("[child] my pid inside the namespace: %d\n", getpid());
     fflush(stdout);
 
+    sandbox(a->keep_caps, a->no_seccomp);
+
     execvp(a->argv[0], a->argv);
     perror("execvp");
     return 127;
@@ -340,6 +494,7 @@ static int child_main(void *arg)
 int main(int argc, char **argv)
 {
     struct limits lim = { NULL, NULL, NULL };
+    int keep_caps = 0, no_seccomp = 0;
     int i = 1;
 
     if (argc < 2 || strcmp(argv[i], "run") != 0)
@@ -347,6 +502,17 @@ int main(int argc, char **argv)
     i++;
 
     while (i < argc && strncmp(argv[i], "--", 2) == 0) {
+        /* switches that take no value */
+        if (strcmp(argv[i], "--keep-caps") == 0) {
+            keep_caps = 1;
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "--no-seccomp") == 0) {
+            no_seccomp = 1;
+            i++;
+            continue;
+        }
         if (i + 1 >= argc)
             usage(argv[0]);
         if (strcmp(argv[i], "--mem") == 0 && is_size(argv[i + 1]))
@@ -382,6 +548,8 @@ int main(int argc, char **argv)
         .argv   = &argv[i + 1],
         .sync_r = sync_pipe[0],
         .sync_w = sync_pipe[1],
+        .keep_caps = keep_caps,
+        .no_seccomp = no_seccomp,
     };
     int flags = CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC | SIGCHLD;
 
