@@ -1,5 +1,7 @@
 # minibox
 
+[![ci](https://github.com/Anes-BHD/minibox/actions/workflows/ci.yml/badge.svg)](https://github.com/Anes-BHD/minibox/actions/workflows/ci.yml)
+
 A minimal Linux container runtime written in C. It uses raw syscalls instead of Docker or runc, to show what a container really is: a normal process with a restricted view of the system.
 
 > Work in progress. It is built phase by phase; see the roadmap.
@@ -14,6 +16,7 @@ A minimal Linux container runtime written in C. It uses raw syscalls instead of 
 | 4 | Syscall filter | `prctl`, `seccomp` | Done |
 | 5 | Syscall tracer (mini strace) | `ptrace`, `waitpid` | Done |
 | 6 | Networking (optional) | `clone` with `CLONE_NEWNET`, netlink | Done |
+| 7 | Tests, CI and a recorded demo | none (shell, GitHub Actions) | Done |
 
 ## Requirements
 
@@ -64,6 +67,24 @@ echo "nameserver 1.1.1.1" | sudo tee rootfs/etc/resolv.conf
 ```
 
 The bridge stays after the container exits. Remove it with `sudo ip link del minibox0`.
+
+## Tests
+
+`tests/run.sh` checks every phase: namespaces, root filesystem, cgroup limits, sandbox, tracer and networking. It needs sudo and takes about half a minute:
+
+```bash
+make && tests/run.sh
+```
+
+GitHub Actions runs the same script on every push (see `.github/workflows/ci.yml`). `tests/fetch-rootfs.sh` downloads the Alpine root filesystem the tests need.
+
+## Demo
+
+`demo/minibox.cast` is a recording of `demo/demo.sh`, about 40 seconds. Play it with [asciinema](https://asciinema.org):
+
+```bash
+asciinema play demo/minibox.cast
+```
 
 ## License
 
