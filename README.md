@@ -12,7 +12,7 @@ A minimal Linux container runtime written in C. It uses raw syscalls instead of 
 | 2 | Own root filesystem | `mount`, `pivot_root`, `umount2` | Done |
 | 3 | Resource limits with cgroups v2 | `mkdir`, `open`, `write`, `rmdir` | Done |
 | 4 | Syscall filter | `prctl`, `seccomp` | Done |
-| 5 | Syscall tracer (mini strace) | `ptrace`, `waitpid` | Planned |
+| 5 | Syscall tracer (mini strace) | `ptrace`, `waitpid` | Done |
 | 6 | Networking (optional) | `clone` with `CLONE_NEWNET`, netlink | Planned |
 
 ## Requirements
@@ -43,6 +43,8 @@ sudo ./build/minibox run ./rootfs /bin/sh
 sudo ./build/minibox run --mem 64M --pids 50 --cpu 50 ./rootfs /bin/sh
 # demo only: switch one protection off (--keep-caps or --no-seccomp)
 sudo ./build/minibox run --no-seccomp ./rootfs /bin/sh
+# watch every syscall the container makes (like strace)
+sudo ./build/minibox run --trace ./rootfs /bin/echo hi
 ```
 
 ## License
