@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libseccomp
+        run: sudo apt-get update && sudo apt-get install -y libseccomp-dev
+      - name: Build (every warning is an error)
+        run: make
+      - name: Running without arguments prints the usage and exits with 2
+        run: ./build/minibox 2>/dev/null || test $? -eq 2
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libseccomp
+        run: sudo apt-get update && sudo apt-get install -y libseccomp-dev
+      - name: Build
+        run: make
+      - name: Download the Alpine root filesystem
+        run: tests/fetch-rootfs.sh rootfs
+      - name: Integration tests
+        run: tests/run.sh
