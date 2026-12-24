@@ -1,8 +1,14 @@
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/capability.h>
+#include <linux/if_link.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/veth.h>
+#include <net/if.h>
 #include <sched.h>
 #include <seccomp.h>
 #include <signal.h>
@@ -17,6 +23,7 @@
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <linux/ptrace.h>   /* after <sys/ptrace.h>: it adds struct ptrace_syscall_info */
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -26,6 +33,8 @@
 #define STACK_SIZE    (1024 * 1024)
 #define CGROUP_ROOT   "/sys/fs/cgroup"
 #define CGROUP_PARENT CGROUP_ROOT "/minibox"
+#define NET_BRIDGE    "minibox0"   /* the virtual switch on the host (phase 6) */
+#define NET_PREFIX    24           /* 10.200.0.0/24; the host (bridge) is 10.200.0.1 */
 
 struct limits {
     const char *mem;   /* e.g. "64M" */
@@ -41,6 +50,8 @@ struct child_args {
     int keep_caps;     /* demo switch: do NOT drop capabilities */
     int no_seccomp;    /* demo switch: do NOT install the syscall filter */
     int trace;         /* let the parent watch every syscall (--trace) */
+    int net;           /* give the container a network card (--net) */
+    unsigned ip_last;  /* the container is 10.200.0.<ip_last> */
 };
 
 static volatile sig_atomic_t g_child_pid;
@@ -56,7 +67,7 @@ __attribute__((noreturn)) static void usage(const char *prog)
 {
     fprintf(stderr,
             "usage: %s run [--mem 64M] [--pids 20] [--cpu 50] [--keep-caps] [--no-seccomp]\n"
-            "              [--trace] <rootfs> <command> [args...]\n"
+            "              [--trace] [--net] <rootfs> <command> [args...]\n"
             "--keep-caps and --no-seccomp switch a protection OFF. They exist only to\n"
             "demonstrate what each layer does.\n",
             prog);
@@ -185,6 +196,41 @@ static void setup_rootfs(const char *rootfs)
         if (mknod(devs[i].path, S_IFCHR | 0666, makedev(devs[i].maj, devs[i].min)) == -1)
             die("mknod");
         chmod(devs[i].path, 0666);
+    }
+}
+
+/*
+ * /proc is not only a window, it is also a control panel of the HOST kernel.
+ * Root inside the container owns those files, so even with no capabilities
+ * it may write them (permission bits alone allow it). Two protections:
+ *  - read-only bind mounts: files you can look at but not change
+ *  - /dev/null on top: files you cannot even read
+ * Must run after anything that still needs to write there, and before sandbox().
+ */
+static void mask_proc(void)
+{
+    static const char *const read_only[] = {
+        "/proc/sys", "/proc/sysrq-trigger", "/proc/irq", "/proc/bus", "/proc/fs",
+    };
+    static const char *const hidden[] = {
+        "/proc/kcore", "/proc/keys", "/proc/timer_list", "/proc/sched_debug",
+    };
+
+    for (size_t i = 0; i < sizeof(read_only) / sizeof(read_only[0]); i++) {
+        if (access(read_only[i], F_OK) == -1)
+            continue;  /* this kernel does not have it */
+        if (mount(read_only[i], read_only[i], NULL, MS_BIND, NULL) == -1)
+            die("bind mount in /proc");
+        if (mount(NULL, read_only[i], NULL,
+                  MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                  NULL) == -1)
+            die("remount read-only in /proc");
+    }
+    for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) {
+        if (access(hidden[i], F_OK) == -1)
+            continue;
+        if (mount("/dev/null", hidden[i], NULL, MS_BIND, NULL) == -1)
+            die("hide a file in /proc");
     }
 }
 
@@ -318,8 +364,8 @@ static void cgroup_cleanup(const char *cg)
 
 /*
  * The syscalls the container may use. Everything else answers EPERM.
- * There are no sockets on purpose: until phase 6 the container shares the
- * host network, so it must not be able to talk to it.
+ * Sockets are allowed since phase 6: the container has its own network
+ * namespace, so it can only talk through the card minibox gave it.
  * Names that do not exist on this CPU type are skipped (see install_seccomp).
  */
 static const char *const allowed_syscalls[] = {
@@ -364,6 +410,10 @@ static const char *const allowed_syscalls[] = {
     /* time and system information */
     "nanosleep", "clock_nanosleep", "clock_gettime", "clock_getres", "gettimeofday",
     "time", "times", "getrandom", "uname", "sysinfo", "restart_syscall",
+    /* sockets: these work on an fd that socket() already made (socket itself has rules below) */
+    "connect", "bind", "listen", "accept", "accept4", "getsockname", "getpeername",
+    "sendto", "recvfrom", "sendmsg", "recvmsg", "sendmmsg", "recvmmsg",
+    "setsockopt", "getsockopt", "shutdown",
 };
 
 /* libseccomp returns a negative errno value instead of setting errno */
@@ -421,6 +471,28 @@ static int install_seccomp(void)
     if (rc < 0)
         seccomp_die("clone rule", rc);
     count++;
+
+    /*
+     * socket(): only the families a normal program needs. No AF_PACKET (sniffing),
+     * no other netlink kinds. AF_NETLINK is for "ip addr" and similar: reading only,
+     * changing anything there needs CAP_NET_ADMIN, which we dropped.
+     */
+    static const int socket_domains[] = { AF_UNIX, AF_INET, AF_INET6 };
+    for (size_t i = 0; i < sizeof(socket_domains) / sizeof(socket_domains[0]); i++) {
+        rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(socket), 1,
+                              SCMP_A0(SCMP_CMP_EQ, socket_domains[i]));
+        if (rc < 0)
+            seccomp_die("socket rule", rc);
+    }
+    rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(socket), 2,
+                          SCMP_A0(SCMP_CMP_EQ, AF_NETLINK), SCMP_A2(SCMP_CMP_EQ, NETLINK_ROUTE));
+    if (rc < 0)
+        seccomp_die("socket netlink rule", rc);
+    rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(socketpair), 1,
+                          SCMP_A0(SCMP_CMP_EQ, AF_UNIX));
+    if (rc < 0)
+        seccomp_die("socketpair rule", rc);
+    count += 2;
 
     /*
      * clone3 passes its flags inside a struct, which a filter cannot read.
@@ -846,6 +918,304 @@ static int trace_loop(pid_t main_pid)
     return main_status;
 }
 
+/* ---------- networking (phase 6) ---------- */
+
+/*
+ * The kernel is configured over "netlink": you open a special socket and send
+ * it messages like "create a link called X" or "add address Y to link 3".
+ * Programs like `ip` do exactly this. We build the messages by hand.
+ *
+ * A message is: a header, a fixed part (ifinfomsg, ifaddrmsg or rtmsg), then a
+ * list of attributes. An attribute is: length, type, data (padded to 4 bytes).
+ * Attributes can be nested inside each other.
+ */
+struct nlreq {
+    struct nlmsghdr hdr;
+    char body[1024];
+};
+
+static void nl_init(struct nlreq *r, unsigned short type, unsigned short flags,
+                    const void *fixed, size_t fixed_len)
+{
+    memset(r, 0, sizeof(*r));
+    r->hdr.nlmsg_type = type;
+    r->hdr.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;   /* ACK: always answer, even on success */
+    r->hdr.nlmsg_len = NLMSG_LENGTH(fixed_len);
+    memcpy(r->body, fixed, fixed_len);
+}
+
+/* make room for len more bytes at the end of the message and return where they start */
+static void *nl_grow(struct nlreq *r, size_t len)
+{
+    size_t off = NLMSG_ALIGN(r->hdr.nlmsg_len);
+
+    if (off + NLMSG_ALIGN(len) > sizeof(*r)) {
+        fprintf(stderr, "netlink message too big\n");
+        _exit(1);
+    }
+    r->hdr.nlmsg_len = (unsigned)(off + NLMSG_ALIGN(len));
+    return (char *)r + off;
+}
+
+static void nl_put(struct nlreq *r, unsigned short type, const void *data, size_t len)
+{
+    struct rtattr *a = nl_grow(r, RTA_LENGTH(len));
+
+    a->rta_type = type;
+    a->rta_len = (unsigned short)RTA_LENGTH(len);
+    memcpy(RTA_DATA(a), data, len);
+}
+
+static void nl_put_str(struct nlreq *r, unsigned short type, const char *s)
+{
+    nl_put(r, type, s, strlen(s) + 1);   /* the kernel wants the final zero byte too */
+}
+
+static void nl_put_u32(struct nlreq *r, unsigned short type, uint32_t v)
+{
+    nl_put(r, type, &v, sizeof(v));
+}
+
+/* a nested attribute: start it, add things inside, then end it so its length is right */
+static size_t nl_nest_start(struct nlreq *r, unsigned short type)
+{
+    size_t off = NLMSG_ALIGN(r->hdr.nlmsg_len);
+    struct rtattr *a = nl_grow(r, RTA_LENGTH(0));
+
+    a->rta_type = type;
+    return off;
+}
+
+static void nl_nest_end(struct nlreq *r, size_t off)
+{
+    struct rtattr *a = (struct rtattr *)((char *)r + off);
+
+    a->rta_len = (unsigned short)(r->hdr.nlmsg_len - off);
+}
+
+/* send one request and wait for the kernel's answer: 0 = done, otherwise -errno */
+static int nl_talk(int fd, struct nlreq *r)
+{
+    struct sockaddr_nl kernel;
+    struct { struct nlmsghdr h; char data[512]; } resp;
+    ssize_t n;
+
+    memset(&kernel, 0, sizeof(kernel));
+    kernel.nl_family = AF_NETLINK;
+    if (sendto(fd, r, r->hdr.nlmsg_len, 0, (struct sockaddr *)&kernel, sizeof(kernel)) == -1)
+        return -errno;
+    do {
+        n = recv(fd, &resp, sizeof(resp), 0);
+    } while (n == -1 && errno == EINTR);
+    if (n < 0)
+        return -errno;
+    if (!NLMSG_OK(&resp.h, (unsigned)n) || resp.h.nlmsg_type != NLMSG_ERROR)
+        return -EPROTO;
+    return ((struct nlmsgerr *)NLMSG_DATA(&resp.h))->error;   /* 0 for a plain ACK */
+}
+
+static int nl_open(void)
+{
+    return socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+}
+
+/* 10.200.0.<last>, in the byte order the kernel wants (network order) */
+static uint32_t net_ip(unsigned last)
+{
+    return htonl(0x0AC80000u | last);
+}
+
+static int bridge_create(int fd, const char *name)
+{
+    struct ifinfomsg ifi;
+    struct nlreq r;
+
+    memset(&ifi, 0, sizeof(ifi));
+    nl_init(&r, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL, &ifi, sizeof(ifi));
+    nl_put_str(&r, IFLA_IFNAME, name);
+    size_t li = nl_nest_start(&r, IFLA_LINKINFO);
+    nl_put_str(&r, IFLA_INFO_KIND, "bridge");
+    nl_nest_end(&r, li);
+    return nl_talk(fd, &r);
+}
+
+/*
+ * A veth is a virtual cable with a card on each end. We create it from the host
+ * and say in the same message that the second card (peer) lives in the
+ * container's network namespace, named peer_name.
+ */
+static int veth_create(int fd, const char *host_name, const char *peer_name, pid_t peer_ns_pid)
+{
+    struct ifinfomsg ifi;
+    struct nlreq r;
+
+    memset(&ifi, 0, sizeof(ifi));
+    nl_init(&r, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL, &ifi, sizeof(ifi));
+    nl_put_str(&r, IFLA_IFNAME, host_name);
+    size_t li = nl_nest_start(&r, IFLA_LINKINFO);
+    nl_put_str(&r, IFLA_INFO_KIND, "veth");
+    size_t di = nl_nest_start(&r, IFLA_INFO_DATA);
+    size_t pi = nl_nest_start(&r, VETH_INFO_PEER);
+    memcpy(nl_grow(&r, sizeof(ifi)), &ifi, sizeof(ifi));   /* the peer starts with its own ifinfomsg */
+    nl_put_str(&r, IFLA_IFNAME, peer_name);
+    nl_put_u32(&r, IFLA_NET_NS_PID, (uint32_t)peer_ns_pid);
+    nl_nest_end(&r, pi);
+    nl_nest_end(&r, di);
+    nl_nest_end(&r, li);
+    return nl_talk(fd, &r);
+}
+
+static int link_set_master(int fd, int ifindex, int master)
+{
+    struct ifinfomsg ifi;
+    struct nlreq r;
+
+    memset(&ifi, 0, sizeof(ifi));
+    ifi.ifi_index = ifindex;
+    nl_init(&r, RTM_NEWLINK, 0, &ifi, sizeof(ifi));
+    nl_put_u32(&r, IFLA_MASTER, (uint32_t)master);
+    return nl_talk(fd, &r);
+}
+
+static int link_up(int fd, int ifindex)
+{
+    struct ifinfomsg ifi;
+    struct nlreq r;
+
+    memset(&ifi, 0, sizeof(ifi));
+    ifi.ifi_index = ifindex;
+    ifi.ifi_flags = IFF_UP;
+    ifi.ifi_change = IFF_UP;   /* "change only this flag" */
+    nl_init(&r, RTM_NEWLINK, 0, &ifi, sizeof(ifi));
+    return nl_talk(fd, &r);
+}
+
+static int addr_add(int fd, int ifindex, uint32_t ip)
+{
+    struct ifaddrmsg ifa;
+    struct nlreq r;
+
+    memset(&ifa, 0, sizeof(ifa));
+    ifa.ifa_family = AF_INET;
+    ifa.ifa_prefixlen = NET_PREFIX;
+    ifa.ifa_scope = RT_SCOPE_UNIVERSE;
+    ifa.ifa_index = (unsigned)ifindex;
+    nl_init(&r, RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, &ifa, sizeof(ifa));
+    nl_put(&r, IFA_LOCAL, &ip, sizeof(ip));
+    nl_put(&r, IFA_ADDRESS, &ip, sizeof(ip));
+    return nl_talk(fd, &r);
+}
+
+/* "everything that is not on this network goes through the gateway" */
+static int route_default(int fd, int ifindex, uint32_t gateway)
+{
+    struct rtmsg rt;
+    struct nlreq r;
+
+    memset(&rt, 0, sizeof(rt));
+    rt.rtm_family = AF_INET;
+    rt.rtm_table = RT_TABLE_MAIN;
+    rt.rtm_protocol = RTPROT_BOOT;
+    rt.rtm_scope = RT_SCOPE_UNIVERSE;
+    rt.rtm_type = RTN_UNICAST;   /* dst length 0 = the default route */
+    nl_init(&r, RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL, &rt, sizeof(rt));
+    nl_put(&r, RTA_GATEWAY, &gateway, sizeof(gateway));
+    nl_put_u32(&r, RTA_OIF, (uint32_t)ifindex);
+    return nl_talk(fd, &r);
+}
+
+static int net_fail(const char *what, int rc)
+{
+    fprintf(stderr, "network: %s: %s\n", what, strerror(-rc));
+    return -1;
+}
+
+/*
+ * The host side, run by the parent. The picture:
+ *
+ *   container: eth0 10.200.0.N --(virtual cable)-- mbh<pid> --[ bridge minibox0 10.200.0.1 ]-- host
+ *
+ * The bridge is a virtual switch. It is created once and stays, so several
+ * containers can plug into it and see each other. The cable's host end
+ * disappears by itself when the container's network namespace dies.
+ */
+static int net_setup_host(pid_t child, char *veth, size_t size)
+{
+    int fd = nl_open();
+    int rc;
+
+    if (fd == -1)
+        return net_fail("open netlink", -errno);
+
+    rc = bridge_create(fd, NET_BRIDGE);
+    if (rc < 0 && rc != -EEXIST) {
+        close(fd);
+        return net_fail("create bridge " NET_BRIDGE, rc);
+    }
+    int br = (int)if_nametoindex(NET_BRIDGE);
+    if (br == 0) {
+        close(fd);
+        return net_fail("find bridge " NET_BRIDGE, -ENODEV);
+    }
+    rc = addr_add(fd, br, net_ip(1));
+    if (rc < 0 && rc != -EEXIST) {
+        close(fd);
+        return net_fail("give the bridge an address", rc);
+    }
+    if ((rc = link_up(fd, br)) < 0) {
+        close(fd);
+        return net_fail("bring the bridge up", rc);
+    }
+
+    snprintf(veth, size, "mbh%d", (int)child);   /* at most 15 characters, a kernel limit */
+    if ((rc = veth_create(fd, veth, "eth0", child)) < 0) {
+        close(fd);
+        return net_fail("create the virtual cable", rc);
+    }
+    int idx = (int)if_nametoindex(veth);
+    if (idx == 0 || (rc = link_set_master(fd, idx, br)) < 0 || (rc = link_up(fd, idx)) < 0) {
+        close(fd);
+        return net_fail("plug the cable into the bridge", idx == 0 ? -ENODEV : rc);
+    }
+    close(fd);
+    return 0;
+}
+
+/*
+ * The container side, run by the child inside its own network namespace.
+ * Without --net there is only "lo" (the loopback, 127.0.0.1). With --net the
+ * card eth0 is already there (the parent moved it in): address it and add a route.
+ */
+static void net_setup_child(int with_card, unsigned ip_last)
+{
+    int fd = nl_open();
+    int rc, lo = (int)if_nametoindex("lo");
+
+    if (fd == -1)
+        die("open netlink");
+    if (lo == 0 || (rc = link_up(fd, lo)) < 0) {
+        net_fail("bring lo up", lo == 0 ? -ENODEV : rc);
+        _exit(1);
+    }
+    if (with_card) {
+        int eth = (int)if_nametoindex("eth0");
+        if (eth == 0 || (rc = addr_add(fd, eth, net_ip(ip_last))) < 0 ||
+            (rc = link_up(fd, eth)) < 0 || (rc = route_default(fd, eth, net_ip(1))) < 0) {
+            net_fail("set up eth0", eth == 0 ? -ENODEV : rc);
+            _exit(1);
+        }
+    }
+    close(fd);
+
+    /*
+     * A new network namespace starts with ping for ordinary users switched off.
+     * Without CAP_NET_RAW (dropped), ping can only work through this setting,
+     * which allows "ICMP echo" sockets. It affects this namespace only.
+     */
+    if (write_file("/proc/sys/net/ipv4/ping_group_range", "0 2147483647") == -1)
+        fprintf(stderr, "[child] warning: could not enable ping: %s\n", strerror(errno));
+}
+
 /* ---------- the child and the parent ---------- */
 
 /*
@@ -875,6 +1245,10 @@ static int child_main(void *arg)
 
     setup_rootfs(a->rootfs);
 
+    /* network first (it writes under /proc/sys), then lock /proc/sys for good */
+    net_setup_child(a->net, a->ip_last);
+    mask_proc();
+
     printf("[child] my pid inside the namespace: %d\n", getpid());
     fflush(stdout);
 
@@ -896,7 +1270,7 @@ static int child_main(void *arg)
 int main(int argc, char **argv)
 {
     struct limits lim = { NULL, NULL, NULL };
-    int keep_caps = 0, no_seccomp = 0, trace = 0;
+    int keep_caps = 0, no_seccomp = 0, trace = 0, net = 0;
     int i = 1;
 
     if (argc < 2 || strcmp(argv[i], "run") != 0)
@@ -917,6 +1291,11 @@ int main(int argc, char **argv)
         }
         if (strcmp(argv[i], "--trace") == 0) {
             trace = 1;
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "--net") == 0) {
+            net = 1;
             i++;
             continue;
         }
@@ -958,8 +1337,11 @@ int main(int argc, char **argv)
         .keep_caps = keep_caps,
         .no_seccomp = no_seccomp,
         .trace = trace,
+        .net = net,
+        .ip_last = 2 + (unsigned)getpid() % 250,   /* 10.200.0.2 ... 10.200.0.251 */
     };
-    int flags = CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC | SIGCHLD;
+    /* CLONE_NEWNET: the container gets its own, empty network stack */
+    int flags = CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWNET | SIGCHLD;
 
     pid_t pid = clone(child_main, stack + STACK_SIZE, flags, &args);
     if (pid == -1)
@@ -984,6 +1366,9 @@ int main(int argc, char **argv)
     /* set the rules, then tell the child "go" (or just hang up if it failed) */
     if (ok)
         ok = (cgroup_setup(cg, &lim, pid) == 0);
+    char veth[32] = "";
+    if (ok && net)
+        ok = (net_setup_host(pid, veth, sizeof(veth)) == 0);
     if (ok && write(sync_pipe[1], "1", 1) != 1)
         ok = 0;
     close(sync_pipe[1]);
@@ -991,6 +1376,9 @@ int main(int argc, char **argv)
     printf("[parent] child's pid on the host: %d\n", pid);
     if (ok)
         printf("[parent] cgroup: %s\n", cg);
+    if (ok && net)
+        printf("[parent] network: container 10.200.0.%u, host end %s on bridge %s (10.200.0.1)\n",
+               args.ip_last, veth, NET_BRIDGE);
     fflush(stdout);
 
     int status;
