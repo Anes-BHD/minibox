@@ -2,7 +2,7 @@
 
 *About 100 minutes with the labs. Needs: the Ubuntu 24.04 VM and `gcc` (`sudo apt-get install -y build-essential`). Builds on [module 1](01-what-a-kernel-is.md) and [module 2](02-linux-architecture.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain what a process is and what the kernel keeps for each one
 - explain `fork`, `exec` and `wait`, and why Linux splits "make a process" from "run a program"
@@ -12,19 +12,19 @@
 - explain how the scheduler shares one CPU between many processes, and what `nice` does
 - explain why PID 1 in a container behaves differently
 
-**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (a 1-CPU throwaway VM for most labs, your minibox VM for Lab 8) and pasted the output. Your numbers (PIDs, times) will differ. Every lab here is **Safe**. Lab 8 needs `sudo` and the minibox project. Nothing changes your system, apart from small files in your home folder that you delete at the end. Two labs start CPU-hungry loops: they stop by themselves or the lab tells you to kill them.
+**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (a 1-CPU throwaway VM for most labs, the minibox VM for Lab 8) and pasted the output. Numbers such as PIDs and times will differ. Every lab here is **Safe**. Lab 8 needs `sudo` and the minibox project. Nothing changes the system, apart from small files in the home folder that are deleted at the end. Two labs start CPU-hungry loops: they stop by themselves or the lab says when to kill them.
 
 ---
 
 ## 1. The problem
 
-Open a terminal. In it, you run `ls`. A moment later you run `sleep 100 &`, and `ls` again. Your machine is doing a hundred things at once, but your CPU can run only a few streams of instructions at a time. (This VM has exactly one.)
+Open a terminal. Run `ls` in it. A moment later run `sleep 100 &`, and `ls` again. The machine is doing a hundred things at once, but the CPU can run only a few streams of instructions at a time. (This VM has exactly one.)
 
 Three problems follow:
 
 1. **How does a new program come to life?** Something that already runs must create it.
 2. **How do many programs share one CPU?** Each must get turns, fast enough that it feels simultaneous, and no program may hog the CPU.
-3. **How do you tell a program from outside "stop", "pause", or "your child died"?** You need a way to send short messages to a running program.
+3. **How does the outside world tell a program "stop", "pause", or "a child died"?** There must be a way to send short messages to a running program.
 
 The answers are: **processes** (units of running), **the scheduler** (the turn-giver) and **signals** (the short messages).
 
@@ -42,9 +42,9 @@ A **process** is a running program, with everything the kernel needs to keep it 
 - its **user and permissions** (module 9)
 - how much CPU it used
 
-In the kernel source, this record is a structure; I did not open the source for this course, so I do not name it here beyond saying it exists. You can read most of it through `/proc/<PID>/`, the folder per process (module 2).
+In the kernel source, this record is a structure; I did not open the source for this course, so I do not name it here beyond saying it exists. Most of it can be read through `/proc/<PID>/`, the folder per process (module 2).
 
-### Credentials: IDs you will meet
+### Credentials: IDs that come up
 
 `credentials(7)` defines the IDs. In short:
 
@@ -55,7 +55,7 @@ In the kernel source, this record is a structure; I did not open the source for 
 
 ### Process states
 
-A process is always in one state (`proc_pid_status(5)` lists them). The ones you see most:
+A process is always in one state (`proc_pid_status(5)` lists them). The ones seen most often:
 
 | Letter | State | Meaning |
 |---|---|---|
@@ -65,13 +65,13 @@ A process is always in one state (`proc_pid_status(5)` lists them). The ones you
 | `T` | stopped | paused by a signal such as SIGSTOP |
 | `Z` | zombie | finished, but the parent has not collected the result |
 
-I describe `D` as "usually disk" from general knowledge; the man page just lists the letters. You will meet `D` again in module 13, where a stuck `D` process is a classic symptom.
+I describe `D` as "usually disk" from general knowledge; the man page just lists the letters. Module 13 returns to `D`, where a stuck `D` process is a classic symptom.
 
 ---
 
 ## 3. Creating processes: fork, exec, wait
 
-How do you start a program in Linux? Not with one call. Linux splits it into two:
+How does Linux start a program? Not with one call. Linux splits it into two:
 
 1. **`fork`**: the running process makes a copy of itself. Now there are two processes, the **parent** and the **child**, running the same code. The child has its own PID, and its PPID is the parent's PID. `fork(2)` says the child has "its own unique process ID" and starts with a single thread, the one that called `fork`.
 2. **`exec`** (the system call is `execve`): the child replaces its program with another. `execve(2)` says it does not return on success, because the old program is gone, and that the PID stays the same. It is the same process, now running a new program.
@@ -87,7 +87,7 @@ When bash runs `ls /`:
 
 ![Diagram: bash calls fork(), the child calls exec() to become ls, exits, and the parent wakes up with SIGCHLD.](images/d3_1.png)
 
-`SIGCHLD` is a **signal** the kernel sends to a parent when a child ends (section 5). You will see all of this in Lab 2.
+`SIGCHLD` is a **signal** the kernel sends to a parent when a child ends (section 5). Lab 2 shows all of this.
 
 ### `clone`: the general call
 
@@ -107,7 +107,7 @@ I read `CLONE_FS`, `CLONE_FILES`, `CLONE_SIGHAND` and `CLONE_THREAD` in the man 
 ### Approaches and trade-offs: fork+exec versus a single "spawn"
 
 - **Split (Linux, Unix):** flexible, because the child can prepare itself before `exec`. Cost: a `fork` of a big process has to set up copy-on-write for all of it first, and the child is then thrown away at `exec`. (This is the usual argument. I did not measure it.)
-- **A single call that starts a program (Windows `CreateProcess`, and `posix_spawn` on Unix):** simpler for the common case, but you must list every preparation as a parameter. I did not verify any claim about Windows against a primary source, so take it as general background.
+- **A single call that starts a program (Windows `CreateProcess`, and `posix_spawn` on Unix):** simpler for the common case, but every preparation must be listed as a parameter. I did not verify any claim about Windows against a primary source, so take it as general background.
 
 ---
 
@@ -119,7 +119,7 @@ A **zombie** is a child that has ended but has not been waited for (`wait(2)`). 
 
 An **orphan** is a child whose parent ended first. The kernel hands it to another process, normally **PID 1**, which waits for it when it ends. `wait(2)` says an orphan's parent becomes init, or the nearest **subreaper** (an ancestor process that has asked to adopt orphans). Lab 3 shows both.
 
-That is why PID 1 matters in a container: if your container's PID 1 does not call `wait`, orphaned children become zombies for good (section 8 and module 8).
+That is why PID 1 matters in a container: if a container's PID 1 does not call `wait`, orphaned children become zombies for good (section 8 and module 8).
 
 ---
 
@@ -144,11 +144,11 @@ Common signals on x86 (`signal(7)`; the numbers are the same on Lab 4's `kill -l
 | `SIGSTOP` | 19 | stop | pause |
 | `SIGCONT` | 18 | continue | resume |
 
-(I checked the numbers for `SIGHUP`, `SIGINT`, `SIGKILL`, `SIGSEGV`, `SIGTERM` and `SIGCHLD` against the man page. The numbers 18 and 19 for `SIGCONT` and `SIGSTOP` are the usual x86 ones, but I did not check them here: run `kill -l` to see them on your machine. Default actions for `SIGHUP` and `SIGINT` are the usual ones; I checked the other rows.)
+(I checked the numbers for `SIGHUP`, `SIGINT`, `SIGKILL`, `SIGSEGV`, `SIGTERM` and `SIGCHLD` against the man page. The numbers 18 and 19 for `SIGCONT` and `SIGSTOP` are the usual x86 ones, but I did not check them here: run `kill -l` to see them on any machine. Default actions for `SIGHUP` and `SIGINT` are the usual ones; I checked the other rows.)
 
 **Two signals cannot be caught, blocked or ignored: `SIGKILL` and `SIGSTOP`.** `signal(7)` says so. That is why `kill -9` always works (except for a process stuck in `D` state, which does not react until its wait ends, which is my understanding, not a quote). It is also why a well-behaved program should handle `SIGTERM`: it is the only chance to clean up.
 
-**Exit codes of killed processes.** In module 1 you saw that a process killed by signal N reports 128+N in the shell. So 137 = 128 + 9 (killed by `SIGKILL`), and 143 = 128 + 15 (`SIGTERM`). `kill -9` leaves 137. You will see 137 constantly in Docker and Kubernetes, because an out-of-memory kill is a `SIGKILL` (module 4).
+**Exit codes of killed processes.** Module 1 showed that a process killed by signal N reports 128+N in the shell. So 137 = 128 + 9 (killed by `SIGKILL`), and 143 = 128 + 15 (`SIGTERM`). `kill -9` leaves 137. 137 shows up constantly in Docker and Kubernetes, because an out-of-memory kill is a `SIGKILL` (module 4).
 
 Signals are a crude form of **IPC** (inter-process communication). Pipes, sockets and shared memory are the other forms.
 
@@ -181,9 +181,9 @@ A process gives up the CPU in two ways. **Voluntarily**, when it blocks (waits f
 
 ### Fairness and `nice`
 
-Linux's normal scheduler tries to be **fair**: give each runnable process a fair share of CPU. **Nice** is how you say that one process should get less (or more). The nice value runs from -20 (greatest share) to +19 (smallest). `sched(7)` says each step changes the weight by a factor of about 1.25.
+Linux's normal scheduler tries to be **fair**: give each runnable process a fair share of CPU. **Nice** says that one process should get less (or more). The nice value runs from -20 (greatest share) to +19 (smallest). `sched(7)` says each step changes the weight by a factor of about 1.25.
 
-That gives a prediction you can test: nice 19 is 19 steps of 1.25, and 1.25^19 is about 69. So against a nice-0 process, a nice-19 process should get about 1/70 of the CPU, around 1.4%. Lab 6 measures this.
+That gives a prediction that can be tested: nice 19 is 19 steps of 1.25, and 1.25^19 is about 69. So against a nice-0 process, a nice-19 process should get about 1/70 of the CPU, around 1.4%. Lab 6 measures this.
 
 ### Scheduling policies
 
@@ -200,9 +200,9 @@ I read the "dangerous" risk from the nature of fixed priorities; the man page's 
 
 ### CFS and EEVDF
 
-For years the normal scheduler was **CFS**, the Completely Fair Scheduler. The kernel documentation says it models an ideal multi-tasking CPU by tracking each task's **virtual runtime** and always running the one that has had the least. Newer kernels replace it with **EEVDF** (Earliest Eligible Virtual Deadline First). The kernel docs say the kernel began transitioning to EEVDF in version 6.6, and the CFS page says CFS is making room for EEVDF. The docs do not give one version where CFS was fully gone. Your VM runs 6.8, so it is past that start.
+For years the normal scheduler was **CFS**, the Completely Fair Scheduler. The kernel documentation says it models an ideal multi-tasking CPU by tracking each task's **virtual runtime** and always running the one that has had the least. Newer kernels replace it with **EEVDF** (Earliest Eligible Virtual Deadline First). The kernel docs say the kernel began transitioning to EEVDF in version 6.6, and the CFS page says CFS is making room for EEVDF. The docs do not give one version where CFS was fully gone. The VM runs 6.8, so it is past that start.
 
-**A documentation trap:** the man page `sched(7)` that I fetched still says the default scheduler is CFS and does not mention EEVDF. Man pages and kernel docs can disagree. When they do, the version of the kernel docs that matches your kernel is the better guide. Lab 7 shows kernel settings consistent with EEVDF on this VM; that is supporting evidence, not proof, because I did not look up every setting name.
+**A documentation trap:** the man page `sched(7)` that I fetched still says the default scheduler is CFS and does not mention EEVDF. Man pages and kernel docs can disagree. When they do, the version of the kernel docs that matches the running kernel is the better guide. Lab 7 shows kernel settings consistent with EEVDF on this VM; that is supporting evidence, not proof, because I did not look up every setting name.
 
 ### Approaches and trade-offs
 
@@ -278,7 +278,7 @@ nonvoluntary_ctxt_switches:	1
 **How to read it.**
 
 - `--forest` draws the process tree. The first row in this cut is PID 2, `kthreadd` (module 1): its children are kernel threads. PID 1 (systemd) and its tree are further down, which `head` cut off.
-- The `STAT` column adds letters to the state. `I` is an **idle** kernel thread. `<` means high priority, `N` means low priority (you will see `N` in Lab 6). `I` and `<` I read from the output, not from the man page.
+- The `STAT` column adds letters to the state. `I` is an **idle** kernel thread. `<` means high priority, `N` means low priority (`N` appears in Lab 6). `I` and `<` I read from the output, not from the man page.
 - `/proc/self` is "the process reading it". Here that is `grep`. It is `R` (running), because it is the one running right now. Its PID (1685) differs from its PPID (1674, the shell). It has used 2200 kB of resident memory (`VmRSS`, the part of its memory that is in RAM now; module 4), has 1 thread, and has been switched out once involuntarily.
 - `/proc/loadavg`: the three load averages, then `1/119` (1 task runnable now, 119 exist; `proc_loadavg(5)`), then the PID of the most recently created process.
 - The VM is idle: load around 0.01.
@@ -355,7 +355,7 @@ child=2649
 - After the parent ends (`wait` returns after about 8 seconds), the zombie is adopted by PID 1 and collected, and it disappears. I did not print that last step.
 - The orphan: `sleep 30` was started by an inner bash that exited at once. The `sleep` now has PPID 1: **systemd adopted it**. The `ps` shows PID 1 is `/sbin/init`, which on Ubuntu is a link to systemd.
 - On a desktop session, an orphan may be adopted by a per-user systemd instead of PID 1 (that is a subreaper, `wait(2)`). On this VM it went to PID 1. I did not test a desktop session.
-- `pkill -x sleep` kills processes whose name is exactly `sleep`. Here only my own. Do not run it on a machine with other `sleep` jobs you care about.
+- `pkill -x sleep` kills processes whose name is exactly `sleep`. Here only my own. Do not run it on a machine with other `sleep` jobs that matter.
 
 ### Lab 4: Signals
 
@@ -398,7 +398,7 @@ exit status after KILL: 137
 **How to read it.**
 
 - The script **catches** `SIGTERM` with `trap` and prints instead of dying. It catches `SIGUSR1` too (`SIGUSR1` is a signal with no built-in meaning: programs use it as they like). Both signals arrived and the process lived on.
-- `kill -0` sends no signal. It only checks that the process exists and that you may signal it.
+- `kill -0` sends no signal. It only checks that the process exists and that the caller may signal it.
 - `SIGSTOP` moves the process to state `T`, and `SIGCONT` returns it to `S`. The program did not need to cooperate: **`SIGSTOP` and `SIGKILL` are handled by the kernel itself**, as `signal(7)` says they cannot be caught.
 - `SIGKILL` ended it, and the shell reported exit status **137**, which is 128 + 9.
 - **A first attempt failed, and the reason is useful.** I first used `SIGINT` instead of `SIGUSR1`, and the trap printed nothing. I did not dig into why in the kernel. The bash manual says that signals ignored when the shell starts cannot be trapped, and a background job started from a script has `SIGINT` ignored. I did not confirm this on the VM, so treat the cause as likely, not proven.
@@ -561,7 +561,7 @@ sched_autogroup_enabled sched_cfs_bandwidth_slice_us sched_deadline_period_max_u
 - `CFS_BANDWIDTH=y` is the part of the scheduler that enforces CPU limits for groups. This is how `cpu.max` works in a cgroup (module 8) and in minibox's `--cpu` option.
 - `FAIR_GROUP_SCHED=y` lets the scheduler share fairly **between groups** of processes, not just between single processes. cgroups use it.
 - The `sched_rt_*` files control how much CPU real-time tasks may use, to limit the starvation risk mentioned in section 7. I did not read what the defaults mean.
-- On your machine, `debugfs` may not be mounted for normal users, and the files may differ.
+- On other machines, `debugfs` may not be mounted for normal users, and the files may differ.
 
 ### Lab 8: PID namespaces in minibox
 
@@ -616,22 +616,22 @@ Commit `46feebd`.
 | Concept | Where | What it shows |
 |---|---|---|
 | `clone` with namespace flags | `flags` at [line 1344](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1344), `clone(...)` at [1346](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1346) | The flags are `CLONE_NEWPID \| CLONE_NEWUTS \| CLONE_NEWNS \| CLONE_NEWIPC \| CLONE_NEWNET \| SIGCHLD`. The `SIGCHLD` at the end is the same signal as in Lab 2: the parent is notified when the child ends. |
-| `exec` | `execvp` in `child_main`, [line 1265](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1265) | After all the setup, the child replaces itself with your command, which becomes PID 1 of the namespace. This is the "prepare between fork and exec" idea from section 3. |
+| `exec` | `execvp` in `child_main`, [line 1265](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1265) | After all the setup, the child replaces itself with the user's command, which becomes PID 1 of the namespace. This is the "prepare between fork and exec" idea from section 3. |
 | `wait` | `waitpid(pid, &status, 0)` at [line 1387](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1387) | The parent collects the exit status. With `--trace` it uses `trace_loop` instead. |
 | `wait` for any tracee | `waitpid(-1, &st, __WALL)` at [line 864](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L864) | `-1` means "any child"; `__WALL` includes threads. The comment on that line says "any tracee, process or thread". |
 | Following forks and threads | `PTRACE_O_TRACEFORK`, `TRACEVFORK`, `TRACECLONE` at [lines 841-843](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L841) | The tracer follows the new children, which is how `--trace` sees `fork`, `vfork` and `clone` (including threads). |
-| Signals and PID 1 | `kill_container` at [lines 1225-1230](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1225), the comment above it, and `sigaction` at [1353-1359](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1353) | The comment says PID 1 of a namespace ignores signals it has no handler for, so a polite `SIGINT` or `SIGTERM` would do nothing, but `SIGKILL` cannot be ignored. So when you press Ctrl+C on minibox, its handler sends `SIGKILL` to the container. Lab 8 observed the same rule. |
+| Signals and PID 1 | `kill_container` at [lines 1225-1230](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1225), the comment above it, and `sigaction` at [1353-1359](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1353) | The comment says PID 1 of a namespace ignores signals it has no handler for, so a polite `SIGINT` or `SIGTERM` would do nothing, but `SIGKILL` cannot be ignored. So when Ctrl+C is pressed on minibox, its handler sends `SIGKILL` to the container. Lab 8 observed the same rule. |
 | Real PIDs vs namespace PIDs | `printf("[parent] child's pid on the host: %d\n", pid)` at [line 1376](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1376) and `[child] my pid inside the namespace` in `child_main` | The same process, two numbers. |
 
-What minibox does **not** do is run a mini-init: your command is PID 1 and nobody reaps orphans that it leaves behind. A real container runtime often adds a small init for that job. I did not verify what Docker does here, so I make no claim about it.
+What minibox does **not** do is run a mini-init: the user's command is PID 1 and nobody reaps orphans that it leaves behind. A real container runtime often adds a small init for that job. I did not verify what Docker does here, so I make no claim about it.
 
 ---
 
 ## 11. Review questions
 
-**1. Why does Linux create a process in two steps (`fork`, then `exec`)? What can you do between them?**
+**1. Why does Linux create a process in two steps (`fork`, then `exec`)? What can happen between them?**
 
-*Answer:* `fork` makes a copy of the running process, and `exec` replaces the copy's program. Between the two, the child is still your code, so it can change its own setup before the new program starts: redirect files, drop privileges, enter new namespaces. A shell redirect (`ls > file`) and minibox's setup both use this gap.
+*Answer:* `fork` makes a copy of the running process, and `exec` replaces the copy's program. Between the two, the child is still the old program, so it can change its own setup before the new program starts: redirect files, drop privileges, enter new namespaces. A shell redirect (`ls > file`) and minibox's setup both use this gap.
 
 **2. What is a zombie, how does it arise, and what clears it?**
 
@@ -639,7 +639,7 @@ What minibox does **not** do is run a mini-init: your command is PID 1 and nobod
 
 **3. A container shows exit code 137. What most likely happened?**
 
-*Answer:* The process was killed by signal 9 (`SIGKILL`): exit codes above 128 mean "killed by signal (code - 128)". Common causes are `kill -9`, or the kernel's out-of-memory killer (module 4). To be sure you must look at the logs; the code alone says only that signal 9 arrived.
+*Answer:* The process was killed by signal 9 (`SIGKILL`): exit codes above 128 mean "killed by signal (code - 128)". Common causes are `kill -9`, or the kernel's out-of-memory killer (module 4). To be sure, look at the logs; the code alone says only that signal 9 arrived.
 
 **4. What is the difference between a thread and a process on Linux?**
 
@@ -667,7 +667,7 @@ What minibox does **not** do is run a mini-init: your command is PID 1 and nobod
 1. `./spawn` and `strace -f -e trace=clone,execve,wait4 ./spawn`. Find the `clone`, the `execve`, the `wait4` and the `SIGCHLD`.
 2. `./spawn z &` and, within 4 seconds, `ps -o pid,ppid,stat,comm --ppid $!`. What state is the child in?
 3. `./spawn n "kill -9 \$\$"` and `./spawn n "exit 3"`. What does the parent print?
-4. In the `strace` output, why do you see several `execve` calls with errors before the one that works?
+4. In the `strace` output, why do several `execve` calls appear with errors before the one that works?
 
 <details>
 <summary>Solution (try first)</summary>

@@ -2,7 +2,7 @@
 
 *About 110 minutes with the labs. Needs: the Ubuntu 24.04 VM. Builds on modules [1](01-what-a-kernel-is.md) to [4](04-memory.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain what a file, a directory, an inode and a link really are
 - explain what the VFS is and why `cat` works the same on a disk file and on `/proc`
@@ -12,7 +12,7 @@
 - explain how container images use overlay filesystems
 - explain `pivot_root` and how minibox builds a container's root
 
-**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (the throwaway 1 GB VM for most labs; the minibox VM for Lab 9). Your numbers will differ.
+**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (the throwaway 1 GB VM for most labs; the minibox VM for Lab 9). Numbers will differ.
 
 **Safety labels.** Labs 1 to 3 are **Safe**. Labs 4 to 8 use `sudo`: they create a test user (`alice`), mount a small RAM filesystem, an overlay and a bind mount. They are **harmless but change the system**, and every lab shows its cleanup. Run them in the VM only. Lab 9 needs minibox.
 
@@ -56,7 +56,7 @@ Because names and inodes are separate, one inode can have several names:
 - A **hard link** is another name for the same inode. `link(2)`/`symlink(7)`: it is indistinguishable from the original. The inode keeps a **link count**, the number of names. The data is freed only when the count reaches zero (and no process has the file open, section 7). Hard links cannot cross filesystems (`link(2)`: `EXDEV`), because inode numbers only mean something inside one filesystem.
 - A **symbolic link** (symlink) is a tiny file whose content is a path (`symlink(7)`). It has its own inode. It can point across filesystems, to directories, or to nothing: a **dangling** symlink points to a path that does not exist.
 
-Lab 1 shows both, including what happens when you delete the original name.
+Lab 1 shows both, including what happens when the original name is deleted.
 
 ### Block size and "size on disk"
 
@@ -72,7 +72,7 @@ Files take whole blocks. A 6-byte file still uses one 4096-byte block. `stat` re
 
 ## 3. The VFS: one interface for every filesystem
 
-You can run `cat` on a file on your disk, a file in `/proc` and a file on a USB stick, using the same program. This works because between programs and filesystems sits the **VFS** (virtual filesystem). The kernel docs describe it as the software layer in the kernel that provides the filesystem interface to userspace programs, and that also provides an abstraction within the kernel that allows different filesystem implementations to coexist (`filesystems/vfs`).
+The same `cat` program works on a file on disk, a file in `/proc` and a file on a USB stick. This works because between programs and filesystems sits the **VFS** (virtual filesystem). The kernel docs describe it as the software layer in the kernel that provides the filesystem interface to userspace programs, and that also provides an abstraction within the kernel that allows different filesystem implementations to coexist (`filesystems/vfs`).
 
 Programs use system calls: `open`, `read`, `write`, `close`, `stat`. The VFS receives them, finds which filesystem owns the path, and passes the request on to that filesystem's own code. The kernel docs name the main objects:
 
@@ -102,7 +102,7 @@ A filesystem becomes visible when it is **mounted**: attached to a directory, th
 └─/boot            /dev/sda16 ext4
 ```
 
-Everything in module 2's "three windows" (`/proc`, `/sys`, `/dev`) is a mount of a special filesystem that is not stored on a disk. **tmpfs** keeps its files in memory (the kernel docs: "keeps all of its files in virtual memory"). If you unmount it, everything in it is lost. It can be swapped out.
+Everything in module 2's "three windows" (`/proc`, `/sys`, `/dev`) is a mount of a special filesystem that is not stored on a disk. **tmpfs** keeps its files in memory (the kernel docs: "keeps all of its files in virtual memory"). If it is unmounted, everything in it is lost. It can be swapped out.
 
 ### Mount options and bind mounts
 
@@ -115,7 +115,7 @@ A mount can have options, such as (`mount(2)`):
 | `nodev` / `MS_NODEV` | do not allow device files to work |
 | `noexec` / `MS_NOEXEC` | do not allow running programs from it |
 
-A **bind mount** (`MS_BIND`) makes an existing directory visible at a second place, without copying. Making one read-only takes **two steps**: first bind, then remount with `MS_REMOUNT | MS_BIND | MS_RDONLY` (`mount(2)`). You will see minibox do exactly this to lock `/proc/sys` (Lab 8, Lab 9).
+A **bind mount** (`MS_BIND`) makes an existing directory visible at a second place, without copying. Making one read-only takes **two steps**: first bind, then remount with `MS_REMOUNT | MS_BIND | MS_RDONLY` (`mount(2)`). Labs 8 and 9 show minibox doing exactly this to lock `/proc/sys` (Lab 8, Lab 9).
 
 ### Mount namespaces
 
@@ -126,9 +126,9 @@ A **mount namespace** (`mount_namespaces(7)`) gives a group of processes their o
 Both change what `/` means for a process, but differently:
 
 - **`chroot`** changes the process's root directory. The man page says it is not intended to be used for any kind of security purpose. The old root still exists as a mount, and a process with enough privilege can often get back to it. (The "can get back" part is general knowledge, not in the page text I read.)
-- **`pivot_root`** changes the **root mount** of the whole mount namespace: it moves the old root to a directory `put_old` and makes `new_root` the root. Constraints from `pivot_root(2)`: `new_root` must be a mount point (so you bind-mount a directory onto itself first), `put_old` must be at or under `new_root`, and mounts must not be shared-propagating. Afterwards you unmount the old root, and it is gone for good.
+- **`pivot_root`** changes the **root mount** of the whole mount namespace: it moves the old root to a directory `put_old` and makes `new_root` the root. Constraints from `pivot_root(2)`: `new_root` must be a mount point (so a directory is bind-mounted onto itself first), `put_old` must be at or under `new_root`, and mounts must not be shared-propagating. Afterwards the old root is unmounted, and it is gone for good.
 
-This is why minibox uses `pivot_root`, and why you will see the three steps (make private, bind to itself, pivot, unmount old) in Lab 9.
+This is why minibox uses `pivot_root`, and why Lab 9 shows the steps (make private, bind to itself, pivot, unmount old).
 
 ---
 
@@ -138,15 +138,15 @@ Every inode has an **owner** (a user), a **group** and a **mode**. The mode has 
 
 ![Diagram: the ls -l permission string split into file type, owner, group and other.](images/d5_1.png)
 
-Each group has `r` (read), `w` (write) and `x` (execute). The kernel checks **the first class that matches** you: owner if you own the file, else group if you are in its group, else other. Written as numbers: `r`=4, `w`=2, `x`=1, so `640` means owner `rw-`, group `r--`, other `---`.
+Each group has `r` (read), `w` (write) and `x` (execute). The kernel checks **the first class that matches** the caller: owner if the caller owns the file, else group if the caller is in its group, else other. Written as numbers: `r`=4, `w`=2, `x`=1, so `640` means owner `rw-`, group `r--`, other `---`.
 
 For a **directory**, the bits mean something else (`path_resolution(7)`):
 
-- `r`: you may list the names
-- `w`: you may create, rename and delete entries in it
-- `x`: the **search** permission: you may pass through it to reach what is inside
+- `r`: the names can be listed
+- `w`: entries can be created, renamed and deleted in it
+- `x`: the **search** permission: it can be passed through to reach what is inside
 
-Lab 4 shows a directory with `r` but no `x`: you can list its names but not open anything in it.
+Lab 4 shows a directory with `r` but no `x`: its names can be listed but nothing in it can be opened.
 
 ### The default mode: umask
 
@@ -156,7 +156,7 @@ New files are not created with all bits set. The **umask** is a mask of bits to 
 
 `inode(7)` lists three more bits:
 
-- **setuid** (`S_ISUID`, shows as `s` in the owner's execute slot): when someone runs the program, it runs with the **file owner's** identity. That is how `passwd` can edit the password file while you run it as yourself (Lab 4: `-rwsr-xr-x root root /usr/bin/passwd`).
+- **setuid** (`S_ISUID`, shows as `s` in the owner's execute slot): when someone runs the program, it runs with the **file owner's** identity. That is how `passwd` can edit the password file while a normal user runs it (Lab 4: `-rwsr-xr-x root root /usr/bin/passwd`).
 - **setgid** (`S_ISGID`): the same for the group. On a directory, new files inherit the directory's group.
 - **sticky** (`S_ISVTX`, shows as `t`): on a directory, files can be renamed or deleted only by their owner. `/tmp` is `drwxrwxrwt`: everyone can create files there, but not remove each other's.
 
@@ -168,14 +168,14 @@ Module 1: root (UID 0) bypasses the kernel's permission checks (`capabilities(7)
 
 ### Approaches and trade-offs
 
-- **Classic owner/group/other** is simple and fast to check, but coarse: you cannot say "alice may read, bob may write" without making a group. **Access control lists (ACLs)** are more flexible and also exist on Linux (I did not cover them here).
+- **Classic owner/group/other** is simple and fast to check, but coarse: it cannot say "alice may read, bob may write" without making a group. **Access control lists (ACLs)** are more flexible and also exist on Linux (I did not cover them here).
 - **Mandatory access control** (AppArmor and similar, module 9) adds rules that even the owner cannot override. More safety, more setup.
 
 ---
 
 ## 5. Overlay filesystems (how container images work)
 
-A Docker image is built from **layers**: a base (say Ubuntu), then your changes on top. Many containers can share the same base layers. How can each container then write files without changing the shared layers?
+A Docker image is built from **layers**: a base (say Ubuntu), then the changes on top. Many containers can share the same base layers. How can each container then write files without changing the shared layers?
 
 **OverlayFS** (`filesystems/overlayfs`) combines directories into one **merged** view:
 
@@ -183,10 +183,10 @@ A Docker image is built from **layers**: a base (say Ubuntu), then your changes 
 - **upperdir**: a writable layer on top (the container's changes)
 - **workdir**: scratch space needed by the filesystem (it must be on the same filesystem as the upper layer)
 
-What you see in `merged` is the lower content, with the upper content on top. When you:
+What `merged` shows is the lower content, with the upper content on top. When a program does this:
 
-- **read** a file, you get the topmost version.
-- **write** to a file that exists only in the lower layer, the kernel first **copies it up**: it copies the file to the upper layer, then you change the copy (kernel docs: "the file is first copied from the lower filesystem to the upper filesystem").
+- **read** a file, it gets the topmost version.
+- **write** to a file that exists only in the lower layer, the kernel first **copies it up**: it copies the file to the upper layer, then the change goes into the copy (kernel docs: "the file is first copied from the lower filesystem to the upper filesystem").
 - **delete** a file that exists in the lower layer, the lower layer cannot be changed, so the upper layer records a **whiteout**: a special marker. The docs say it is created as a character device with 0/0 device number. Lab 7 shows it.
 
 The lower layers are never modified (the docs: "The lower filesystem does not need to be writable."). That is why one image can serve a thousand containers.
@@ -417,7 +417,7 @@ tmpfs              64    64     0  100% /mnt/t
 
 - File number 64 failed with `No space left on device`, even though `df -h` shows **0% used and 10M available**. `df -i` shows why: all 64 inodes are used, **100%**. The filesystem is out of inodes, not out of space.
 - I set `nr_inodes=64` (the tmpfs option for the maximum number of inodes). On ext4 the limit is fixed at formatting time. Real servers hit this with millions of tiny files (mail queues, caches, session files). I did not reproduce it on ext4.
-- **This is the first thing to check** when you see `No space left on device` and `df -h` looks fine: run `df -i`.
+- **This is the first thing to check** when `No space left on device` appears and `df -h` looks fine: run `df -i`.
 
 ### Lab 6: Deleted, but the space is not back
 
@@ -449,7 +449,7 @@ used MiB after closing fd: 2154
 - After `rm`, the used space did **not** change: 2354 MiB. The file's name is gone, but a process (my shell) still had it open. The kernel keeps the file until the last descriptor closes (`unlink(2)`: it remains in existence until the last file descriptor is closed).
 - `/proc/<pid>/fd/3` still points to it, and `ls` shows the path with `(deleted)`.
 - Closing the descriptor released the 200 MiB: 2154 MiB.
-- **In real life** this is why a full disk can stay full after you delete a huge log file: a daemon still holds it open. Find such files with `ls -l /proc/*/fd | grep deleted` (as root), then restart the process. I did not run that exact search.
+- **In real life** this is why a full disk can stay full after a huge log file is deleted: a daemon still holds it open. Find such files with `ls -l /proc/*/fd | grep deleted` (as root), then restart the process. I did not run that exact search.
 
 ### Lab 7: An overlay filesystem
 
@@ -591,17 +591,17 @@ Two limits worth knowing, from the code: minibox uses a plain directory as the r
 
 *Answer:* In the directory, which maps names to inode numbers. The inode holds the metadata and data pointers but not the name. So several directory entries can point to the same inode: each is a hard link, and the inode has a link count. Lab 1: `a.txt` and `hard.txt` shared inode 262200.
 
-**2. You delete a 2 GB log file, but `df` still shows the disk full. Why, and how do you fix it?**
+**2. A 2 GB log file is deleted, but `df` still shows the disk full. Why, and what fixes it?**
 
 *Answer:* A process still has the file open, and the kernel frees the space only when the last descriptor closes. Lab 6. Find it (`ls -l /proc/*/fd | grep deleted`, as root, or `lsof`), then restart or close it in that process. Truncating the file instead of deleting it would also free the space (general practice; I did not test it).
 
-**3. `touch` says "No space left on device", but `df -h` shows 70% free. What do you check?**
+**3. `touch` says "No space left on device", but `df -h` shows 70% free. What should be checked?**
 
 *Answer:* `df -i`: the filesystem may have run out of inodes (Lab 5). Possible other causes exist (quotas, a read-only remount) that I did not test.
 
 **4. What does the `x` permission mean on a directory, and what happens if it is missing?**
 
-*Answer:* The search permission: you may pass through the directory to reach entries inside. Without it, you can still list the names if you have `r`, but opening any file inside gives `Permission denied` (Lab 4).
+*Answer:* The search permission: the directory can be passed through to reach entries inside. Without it, the names can still be listed with `r`, but opening any file inside gives `Permission denied` (Lab 4).
 
 **5. How does OverlayFS let a thousand containers share one image, and what happens when a container deletes a file from the image?**
 
@@ -611,14 +611,14 @@ Two limits worth knowing, from the code: minibox uses a plain directory as the r
 
 ## 10. Practical exercise
 
-**Goal:** prove with your own commands that a container's root really is a different filesystem view, and build a small overlay by hand.
+**Goal:** prove with commands run by hand that a container's root really is a different filesystem view, and build a small overlay by hand.
 
 **Do this:**
 
 1. On the host, run `findmnt -t ext4,proc,tmpfs | wc -l` and `wc -l < /proc/self/mountinfo`. Note the numbers.
 2. Run `sudo ./build/minibox run ./rootfs /bin/sh -c 'cat /proc/self/mountinfo'` and pick out the mounts that are **read-only**. Which are they, and which minibox function creates them? (Hint: section 8.)
 3. In `/tmp/ex`, create `lower/` with two files and `upper/`, `work/`, `merged/`. Mount an overlay (Lab 7). Through `merged`, delete one lower file, modify the other, and add a new file. Predict first, then check, exactly what each of `lower/` and `upper/` will contain. Which file in `upper/` has type "character special file"?
-4. Unmount and clean up (`sudo umount merged; sudo rm -rf /tmp/ex`). Leave the lower layer alone while the overlay is mounted: I did not test what happens if you change it.
+4. Unmount and clean up (`sudo umount merged; sudo rm -rf /tmp/ex`). Leave the lower layer alone while the overlay is mounted: I did not test what happens if it is changed.
 
 <details>
 <summary>Solution (try first)</summary>

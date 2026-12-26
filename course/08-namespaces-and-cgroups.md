@@ -2,7 +2,7 @@
 
 *About 140 minutes with the labs. Needs: the Ubuntu 24.04 VM. Builds on modules [1](01-what-a-kernel-is.md) to [7](07-networking.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain what a container really is, in one sentence, without saying "lightweight VM"
 - name the eight kinds of namespace and say what each one hides
@@ -14,7 +14,7 @@
 
 **Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64. Labs 1 to 14 used the throwaway VM, Lab 15 the minibox VM. Process IDs, inode numbers inside `[...]` and addresses change on every run.
 
-**Safety labels.** Labs 1 and 8 only read (**Safe**). Labs 2 to 7 use `sudo unshare`: the new namespaces vanish when the command ends, but Lab 4's second half mounts a filesystem so that the **host** sees it, briefly. Labs 9 to 14 **change the system temporarily**: they create folders under `/sys/fs/cgroup`, run a process that gets killed for using too much memory, and run a loop that burns CPU for a few seconds. All are removed at the end of each lab. Run them in a VM, not on a machine you depend on.
+**Safety labels.** Labs 1 and 8 only read (**Safe**). Labs 2 to 7 use `sudo unshare`: the new namespaces vanish when the command ends, but Lab 4's second half mounts a filesystem so that the **host** sees it, briefly. Labs 9 to 14 **change the system temporarily**: they create folders under `/sys/fs/cgroup`, run a process that gets killed for using too much memory, and run a loop that burns CPU for a few seconds. All are removed at the end of each lab. Run them in a VM, not on a machine that matters.
 
 ---
 
@@ -25,7 +25,7 @@ One kernel serves many programs (module 1). Without extra rules, every program o
 1. **sees everything**: all processes, all mounts, all network interfaces, the hostname
 2. **can use everything**: all the memory, every CPU second, any number of processes
 
-If you want to run many independent workloads on one machine (a web server for one customer, a database for another), both are a problem. A VM solves it by giving each workload its own kernel (module 1), at the price of memory and boot time. Linux has a lighter answer with two separate tools:
+Running many independent workloads on one machine (a web server for one customer, a database for another) runs into both problems. A VM solves it by giving each workload its own kernel (module 1), at the price of memory and boot time. Linux has a lighter answer with two separate tools:
 
 - **Namespaces** change **what a process can see.**
 - **Control groups (cgroups)** change **how much a process can use.**
@@ -38,7 +38,7 @@ A third question, **what a process is allowed to do**, is for module 9 (capabili
 
 `namespaces(7)` says a namespace wraps a global system resource in an abstraction, so that it appears to the processes inside as their own isolated private copy. Changes made inside are visible to the others in the same namespace, and invisible outside it.
 
-There are eight kinds. The table is from `namespaces(7)` (the clone flag is the name used when creating one, section "How you create one"):
+There are eight kinds. The table is from `namespaces(7)` (the clone flag is the name used when creating one, section "How a namespace is created"):
 
 | Namespace | Flag | What it isolates | Seen in |
 |---|---|---|---|
@@ -53,9 +53,9 @@ There are eight kinds. The table is from `namespaces(7)` (the clone flag is the 
 
 (`UTS` stands for "UNIX Time-sharing System", the old name of the structure that holds the hostname. That expansion is general knowledge; I did not find it in the pages I fetched.)
 
-Every process is in exactly one namespace of each kind. The first process on the machine starts in the **initial** (host) namespaces, and its children inherit them. You can see which namespaces a process is in: `ls -l /proc/<pid>/ns` has one symbolic link per kind, like `uts:[4026531838]`. The number is an identifier. **Two processes are in the same namespace if, and only if, the numbers are equal.** Lab 1 shows it.
+Every process is in exactly one namespace of each kind. The first process on the machine starts in the **initial** (host) namespaces, and its children inherit them. To see which namespaces a process is in, look at `ls -l /proc/<pid>/ns`, which has one symbolic link per kind, like `uts:[4026531838]`. The number is an identifier. **Two processes are in the same namespace if, and only if, the numbers are equal.** Lab 1 shows it.
 
-### How you create one: three system calls
+### How a namespace is created: three system calls
 
 - **`clone`** with a `CLONE_NEW*` flag makes a **new process** inside new namespaces. This is what minibox does (module 3).
 - **`unshare`** moves the **calling** process into new namespaces. The command-line tool `unshare(1)` wraps it: "creates new namespaces ... and then runs the given program".
@@ -77,7 +77,7 @@ Three special rules for PID 1 of a namespace, from `pid_namespaces(7)`:
 
 Two practical points:
 
-- **`/proc` must be mounted again.** The page says the child should mount a new `procfs` at `/proc`; otherwise `ps` reads the host's `/proc` and shows host processes. `unshare --mount-proc` does that for you. minibox does it in `setup_rootfs` (module 5).
+- **`/proc` must be mounted again.** The page says the child should mount a new `procfs` at `/proc`; otherwise `ps` reads the host's `/proc` and shows host processes. `unshare --mount-proc` does that automatically. minibox does it in `setup_rootfs` (module 5).
 - **`unshare --pid` needs `--fork`.** The caller itself does not move into the new PID namespace; only its **children** do (`pid_namespaces(7)`: `unshare` with `CLONE_NEWPID` affects "children subsequently created"). Lab 3 shows both cases.
 
 ### The mount namespace, and why propagation matters
@@ -123,7 +123,7 @@ The interface is a filesystem, usually mounted at `/sys/fs/cgroup`. **Folders ar
 
 - **Create** a cgroup: `mkdir` a folder (`cgroups(7)`: "created by creating a directory in the cgroup filesystem").
 - **Put a process in it**: write its PID into the file `cgroup.procs`. (`cgroups(7)`: only one PID per write is recommended.)
-- **Remove** a cgroup with `rmdir`. It must have no children and no processes, or you get `Device or resource busy` (Lab 12).
+- **Remove** a cgroup with `rmdir`. It must have no children and no processes, or the result is `Device or resource busy` (Lab 12).
 
 ### Controllers
 
@@ -156,7 +156,7 @@ A cgroup can limit its **children** only if the controller is enabled in its `cg
 
 ### Who else uses cgroups?
 
-**systemd** puts everything in cgroups, which is how it tracks and limits services (module 11). In Lab 8, my login shell is in `/user.slice/user-1000.slice/session-36.scope`. Docker and Kubernetes put each container (Kubernetes: each pod) in a cgroup and set the files you see here. (That last sentence is general knowledge, not tested here.)
+**systemd** puts everything in cgroups, which is how it tracks and limits services (module 11). In Lab 8, my login shell is in `/user.slice/user-1000.slice/session-36.scope`. Docker and Kubernetes put each container (Kubernetes: each pod) in a cgroup and set the files shown here. (That last sentence is general knowledge, not tested here.)
 
 ---
 
@@ -408,7 +408,7 @@ enter it: hostname=vault
 outside:  hostname=course-lab
 ```
 
-**How to read it.** `nsenter -t <pid> --uts` ran `hostname` **inside the target's UTS namespace**, and it printed `vault`, the name that the other process had set. Outside, the name is still `course-lab`. This is `setns`: you join an existing namespace. It is how `docker exec` works (general knowledge; I did not test Docker): enter the namespaces of the container's main process. Lab 15 uses it on minibox.
+**How to read it.** `nsenter -t <pid> --uts` ran `hostname` **inside the target's UTS namespace**, and it printed `vault`, the name that the other process had set. Outside, the name is still `course-lab`. This is `setns`: a process joins an existing namespace. It is how `docker exec` works (general knowledge; I did not test Docker): enter the namespaces of the container's main process. Lab 15 uses it on minibox.
 
 ### Lab 8: The cgroup tree
 
@@ -527,7 +527,7 @@ left after cgroup.kill: 0
 
 - I asked for 8 background `sleep` processes. The cgroup held only **5 processes**, and `bash` complained `fork: retry: Resource temporarily unavailable`. That text is the error code `EAGAIN` from `fork`: "try again later". The kernel refused to create the sixth process.
 - `pids.peak` is 5 (the ceiling), `pids.events` says `max 2`: the limit was hit twice. I did not work out why two and not three (bash retries the failing `fork` itself, so the count need not equal the number of `sleep`s I asked for).
-- **The limit counts the shell itself**, not only the `sleep` programs: I did not print the five PIDs, but the subshell had to be one of them (my reading). Count your own shell when you pick a limit.
+- **The limit counts the shell itself**, not only the `sleep` programs: I did not print the five PIDs, but the subshell had to be one of them (my reading). The shell counts too when picking a limit.
 - This is the defence against a **fork bomb** (a program that creates processes without end until the machine freezes). With `pids.max`, the bomb stops at the limit and the rest of the machine continues. I did **not** run a real fork bomb.
 - **`cgroup.kill`**: writing `1` killed every process in the cgroup at once, **including the subshell** (bash printed `Killed`). Afterwards `cgroup.procs` was empty. minibox's `cgroup_cleanup` uses it.
 
@@ -589,7 +589,7 @@ mkdir $CG/c2; echo "memory files in a new child: $(ls $CG/c2 | grep -c ^memory)"
 kill $P; wait $P 2>/dev/null; sleep 1; rmdir $CG/c1 $CG/c2 $CG && echo removed'
 ```
 
-(This block creates the cgroup itself, so you can run it without Labs 9 to 11. If `lab` already exists from them, remove it first or skip the `mkdir`: an empty `rmdir /sys/fs/cgroup/lab` works once its processes are gone.)
+(This block creates the cgroup itself, so it runs without Labs 9 to 11. If `lab` already exists from them, remove it first or skip the `mkdir`: an empty `rmdir /sys/fs/cgroup/lab` works once its processes are gone.)
 
 **[RAN]**
 
@@ -610,9 +610,9 @@ removed
 
 **How to read it.**
 
-- **`rmdir` on a cgroup with a process in it** fails: `Device or resource busy` (EBUSY). You have to empty it first (move the processes or use `cgroup.kill`).
+- **`rmdir` on a cgroup with a process in it** fails: `Device or resource busy` (EBUSY). It has to be emptied first (move the processes or use `cgroup.kill`).
 - **Enabling a controller for children while the cgroup has a process of its own is refused**: the write returns status 1 with `write error: Device or resource busy`, and `subtree_control` stays empty. That is the **no internal processes** rule from section 3, confirmed. After the process was moved into a child folder (`c1`), the same write **succeeded** (status 0).
-- **Without the controller enabled**, a child folder has only **one** `memory.*` file, `memory.pressure`. **With it, 21.** So `cgroup.subtree_control` is what makes the child's `memory.max` appear: you cannot limit what the parent has not delegated. This is the reason minibox writes `+cpu +memory +pids` twice (section 7).
+- **Without the controller enabled**, a child folder has only **one** `memory.*` file, `memory.pressure`. **With it, 21.** So `cgroup.subtree_control` is what makes the child's `memory.max` appear: a limit cannot be set on what the parent has not delegated. This is the reason minibox writes `+cpu +memory +pids` twice (section 7).
 - (An earlier run of mine hid this error message by accident: I had written `2>&1` after the redirection, which sent the error into the cgroup file instead of the screen. The block above has no such mistake.)
 
 ### Lab 13: Cgroup namespaces
@@ -641,7 +641,7 @@ same process, seen from the host namespace: 0::/lab2
 
 **How to read it.** Inside a new cgroup namespace, the process sees its own cgroup as the root: `0::/`. The long path of my login session is hidden. From the host namespace, the same process shows `0::/lab2`. So a container could not learn the host's cgroup layout from `/proc/self/cgroup`. minibox does **not** use this namespace (Lab 15: `cgroup same`).
 
-### Lab 14: Build a mini container with your hands
+### Lab 14: Build a mini container by hand
 
 *This is the exercise's solution, run once. Needs sudo. Changes the system temporarily.*
 
@@ -676,7 +676,7 @@ left in cgroup: 0
 removed
 ```
 
-**How to read it.** In about ten lines you have what a container runtime does: a new PID and UTS and mount namespace (`pid=1`, hostname `boxed`, a fresh `/proc`), a cgroup with memory and process limits (`0::/ex`), and the program killed when it goes over (exit 137, `oom_kill 1`). The host is untouched (`course-lab`). What is **missing** compared with minibox: a root filesystem of its own (module 5), network (module 7), dropped capabilities and a system-call filter (module 9). The "container" here can still see and change the host's files. (My first attempt to run this with all the code inline failed from shell quoting; Python reported a `SyntaxError`, so I moved the program into a script file.)
+**How to read it.** About ten lines do what a container runtime does: a new PID and UTS and mount namespace (`pid=1`, hostname `boxed`, a fresh `/proc`), a cgroup with memory and process limits (`0::/ex`), and the program killed when it goes over (exit 137, `oom_kill 1`). The host is untouched (`course-lab`). What is **missing** compared with minibox: a root filesystem of its own (module 5), network (module 7), dropped capabilities and a system-call filter (module 9). The "container" here can still see and change the host's files. (My first attempt to run this with all the code inline failed from shell quoting; Python reported a `SyntaxError`, so I moved the program into a script file.)
 
 ### Lab 15: A minibox container, seen from the outside
 
@@ -782,15 +782,15 @@ What minibox does **not** do, and a real runtime does: no user namespace (so no 
 
 *Answer:* Namespaces limit what a process **sees** (Lab 2: a private hostname; Lab 3: its own PID 1). Cgroups limit what it **uses** (Lab 9: killed at 100 MiB; Lab 11: 20% CPU). They are independent: Lab 14 used both, Lab 3 only the first, Lab 9 only the second.
 
-**3. Why must you use `--fork` with `unshare --pid`, and why does `ps` inside need `--mount-proc`?**
+**3. Why is `--fork` needed with `unshare --pid`, and why does `ps` inside need `--mount-proc`?**
 
 *Answer:* A process cannot move itself into a new PID namespace. Only its **children** go there. `--fork` makes the program a child, so it becomes PID 1 in the new namespace (Lab 3). `ps` reads `/proc`, which shows the processes of the namespace it was **mounted** in. A fresh mount of `/proc` is needed to see the new numbering. Otherwise it still shows the host's.
 
-**4. A container's process asks for 1 GB with a 100 MB memory limit. What happens, how can you tell, and which file counts it?**
+**4. A container's process asks for 1 GB with a 100 MB memory limit. What happens, how can it be told, and which file counts it?**
 
 *Answer:* The kernel's cgroup OOM killer kills the process (exit 137, i.e. 128 + 9). The kernel log says `CONSTRAINT_MEMCG`. `memory.events` has `oom_kill 1`, and `memory.peak` equals the limit (Lab 9). Other processes outside the cgroup are unaffected.
 
-**5. You write `+memory` into a cgroup's `cgroup.subtree_control` and get `Device or resource busy`. Why, and what do you do?**
+**5. `+memory` is written into a cgroup's `cgroup.subtree_control` and the result is `Device or resource busy`. Why, and what fixes it?**
 
 *Answer:* The cgroup has processes of its own, and cgroups v2 forbids a cgroup from both holding processes and delegating controllers to children (the "no internal processes" rule). Move the processes into a child cgroup, and then enable the controller (Lab 12). The root cgroup is exempt.
 
@@ -806,7 +806,7 @@ What minibox does **not** do, and a real runtime does: no user namespace (so no 
 2. Write a script that sets the hostname to `boxed`, prints `$$`, `hostname` and `/proc/self/cgroup`, then tries to allocate 300 MiB with Python, and prints the exit status.
 3. Run it so that it is in the cgroup **and** in new PID, UTS and mount namespaces (hint: move a shell into the cgroup first, then `exec unshare --pid --fork --mount-proc --uts` the script).
 4. Afterwards, read `memory.events`. What is `oom_kill`?
-5. **Predict, then check**: what would `hostname` print on the host? What would happen if you removed `--fork`?
+5. **Predict, then check**: what would `hostname` print on the host? What would happen without `--fork`?
 6. Remove the cgroup.
 
 <details>

@@ -2,7 +2,7 @@
 
 *About 120 minutes with the labs. Needs: the Ubuntu 24.04 VM (a throwaway one: these labs create and delete accounts and remove a package). Builds on modules [1](01-what-a-kernel-is.md) to [9](09-capabilities-seccomp-security.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - read `/etc/passwd`, `/etc/shadow` and `/etc/group`, and say what each field means
 - create, lock, disable and delete accounts, and explain the `usermod -G` trap
@@ -14,17 +14,17 @@
 
 **Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, in the throwaway VM (1 CPU, 1 GB). User IDs, package versions and counts are specific to that VM and the day I ran them (24 December 2026).
 
-**Safety labels.** Labs 1 and 6 only read (**Safe**). Labs 2 to 5, 7 and 8 **change the system**: they create and delete users and groups, write into `/etc/sudoers.d`, install and remove a package. They clean up after themselves. **A mistake in `sudoers` can lock you out of `sudo`**, which is why the lab validates every file with `visudo -cf` first. Do these only in a VM.
+**Safety labels.** Labs 1 and 6 only read (**Safe**). Labs 2 to 5, 7 and 8 **change the system**: they create and delete users and groups, write into `/etc/sudoers.d`, install and remove a package. They clean up after themselves. **A mistake in `sudoers` can lock the only admin out of `sudo`**, which is why the lab validates every file with `visudo -cf` first. Do these only in a VM.
 
 ---
 
 ## 1. The problem
 
-A Linux machine is shared: by people, by services (a web server, a database), and by the software you install. Three questions follow:
+A Linux machine is shared: by people, by services (a web server, a database), and by the installed software. Three questions follow:
 
 1. **Who is who?** How does the system know which person or program is acting?
-2. **Who may do what?** How do you let a team share files without giving everyone everything, and let one person do one privileged thing without making them root?
-3. **What do we trust?** Software arrives from the internet. How do you know it is the real one, and how do you remove it cleanly?
+2. **Who may do what?** How can a team share files without giving everyone everything, and one person do one privileged thing without becoming root?
+3. **What do we trust?** Software arrives from the internet. How can it be checked that it is the real one, and how is it removed cleanly?
 
 Module 5 showed how the **kernel** checks permissions (owner, group, others, and root skipping the checks), and module 9 how root's power is split into capabilities. This module is about the **administrator's side**: the files and commands that define accounts, grant privileges and install software.
 
@@ -58,23 +58,23 @@ The `x` in the password field means that the real password data is in `/etc/shad
 
 Not every account is a person. **System accounts** exist so that services can run with their own identity and few rights: `www-data` for web servers, `systemd-resolve` for DNS (module 7). The ranges are set in `/etc/login.defs`: `login.defs(5)` gives `UID_MIN` 1000 and `UID_MAX` 60000 as the default range for regular users, and `SYS_UID_MIN`/`SYS_UID_MAX` for system users. System accounts normally have the shell `/usr/sbin/nologin`, which "displays a message that an account is not available and exits non-zero" (`nologin(8)`). So nobody can log in as them, but processes can still run with their UID. In Lab 1, 30 of the 33 accounts on my VM have a `nologin` or `false` shell.
 
-`nobody` (UID 65534) is the traditional "owns nothing, can do nothing" account. You saw it in module 9 as the identity of a process whose user ID had no mapping.
+`nobody` (UID 65534) is the traditional "owns nothing, can do nothing" account. Module 9 showed it as the identity of a process whose user ID had no mapping.
 
 ### Groups
 
-A user has one **primary group** (the GID in `/etc/passwd`) and any number of **supplementary groups** (from `/etc/group`). Files you create get your effective UID and your primary GID (unless the folder says otherwise, below). Groups are how you share: put people in a group, give the group access to a folder.
+A user has one **primary group** (the GID in `/etc/passwd`) and any number of **supplementary groups** (from `/etc/group`). Files a user creates get that user's effective UID and primary GID (unless the folder says otherwise, below). Groups are how files get shared: put people in a group, give the group access to a folder.
 
-`usermod` has a classic trap. **`-G` sets the supplementary groups to exactly the list you give. Without `-a` it removes the user from every other supplementary group** (`usermod(8)`: `-a` adds, "use only with -G"). Lab 2 shows it happening.
+`usermod` has a classic trap. **`-G` sets the supplementary groups to exactly the list given. Without `-a` it removes the user from every other supplementary group** (`usermod(8)`: `-a` adds, "use only with -G"). Lab 2 shows it happening.
 
 ### Locking and disabling
 
 - `passwd -l` puts a `!` in front of the password hash: password logins stop working. The man page warns: "this does not disable the account" (`passwd(1)`), since ssh keys, `sudo -u` from another user and similar still work (Lab 3 shows `sudo -u bob` still working). To disable an account, set an expiry date in the past: `usermod --expiredate 1`.
 - Changing the login shell to `nologin` blocks interactive logins and `su` (Lab 3).
-- On cloud images such as this VM, the main user has `!` in the password field: **no password at all**. You log in with an ssh key and use `sudo` without a password (Lab 1, Lab 4).
+- On cloud images such as this VM, the main user has `!` in the password field: **no password at all**. Login uses an ssh key and `sudo` works without a password (Lab 1, Lab 4).
 
 ### Approaches and trade-offs
 
-- **Individual accounts versus a shared one.** Individual accounts give an audit trail ("who ran that?") and let you remove one person's access without touching the others. A shared "admin" account saves setup time and loses both.
+- **Individual accounts versus a shared one.** Individual accounts give an audit trail ("who ran that?") and allow removing one person's access without touching the others. A shared "admin" account saves setup time and loses both.
 - **Local files versus a directory service.** Accounts in `/etc/passwd` are simple and live on one machine. For many machines, organizations use central systems (LDAP, Active Directory and similar) and the same kernel interface sits underneath. I did not set one up; this is general knowledge.
 - **Password versus key login.** Covered in module 12.
 
@@ -92,17 +92,17 @@ ubuntu  ALL=(ALL) NOPASSWD:ALL              # the cloud image's rule for the mai
 bob     ALL=(root) NOPASSWD: /usr/bin/systemctl status ssh      # bob: exactly one command, as root, no password
 ```
 
-`%` before a name means a group. `NOPASSWD:` removes the password prompt for that rule. `sudo -l` lists what you are allowed to do.
+`%` before a name means a group. `NOPASSWD:` removes the password prompt for that rule. `sudo -l` lists what the current user is allowed to do.
 
 `Defaults env_reset` runs the command in a minimal environment, and `secure_path` replaces `PATH` with a fixed one, so a malicious `PATH` cannot make `sudo` run the wrong program (`sudoers(5)`). Ubuntu's file sets both (Lab 4).
 
 ### Why `visudo`
 
-`sudoers` has its own syntax. **One syntax error in a file can make sudo refuse to work at all**, and if `sudo` is the only way you are root, you are locked out. `visudo -c` checks a file without installing it, and `visudo` edits with a check on save. For files in `sudoers.d`, the safe routine is: write it somewhere else, check it with `visudo -cf FILE`, and only then install it with mode `0440` (Lab 4).
+`sudoers` has its own syntax. **One syntax error in a file can make sudo refuse to work at all**, and if `sudo` is the only way to become root, nobody can get root any more. `visudo -c` checks a file without installing it, and `visudo` edits with a check on save. For files in `sudoers.d`, the safe routine is: write it somewhere else, check it with `visudo -cf FILE`, and only then install it with mode `0440` (Lab 4).
 
 ### Approaches and trade-offs
 
-- **`NOPASSWD` for everything** (as on cloud images) is convenient and means that **anyone who gets your session gets root**. A narrow rule (one command, one user) limits the damage.
+- **`NOPASSWD` for everything** (as on cloud images) is convenient and means that **anyone who gets hold of a session gets root**. A narrow rule (one command, one user) limits the damage.
 - **Allowing a command with `sudo` can be as dangerous as allowing root** if the command can run other programs (an editor, `less`, a shell escape). A rule that names a command with fixed arguments, as in Lab 4, is much tighter than one that names a program with any arguments. (General security knowledge; I did not test an escape here.)
 - **Least privilege** is module 9's principle applied by an administrator: give the smallest permission that does the job.
 
@@ -116,7 +116,7 @@ Normally a new file belongs to its creator's primary group. In a team folder, th
 
 ### ACLs: one exception without a new group
 
-The classic permission bits give you exactly three audiences: owner, group, others. What if one extra person, who is in no group of the file, needs to read one file? You could make a new group. An **access control list (ACL)** is the other way: a list of extra entries on a file. `acl(5)`: ACL permissions are "a superset of the permissions specified by the file permission bits." `setfacl -m u:carol:r file` adds a read entry for carol, and `getfacl file` shows the list. A `+` after the mode in `ls -l` means "this file has an ACL" (Lab 5).
+The classic permission bits give exactly three audiences: owner, group, others. What if one extra person, who is in no group of the file, needs to read one file? A new group is one answer. An **access control list (ACL)** is the other way: a list of extra entries on a file. `acl(5)`: ACL permissions are "a superset of the permissions specified by the file permission bits." `setfacl -m u:carol:r file` adds a read entry for carol, and `getfacl file` shows the list. A `+` after the mode in `ls -l` means "this file has an ACL" (Lab 5).
 
 An ACL has a **mask**: "the maximum access rights that can be granted" to the extra entries and the group, so a `chmod` that tightens the group bits also caps the ACL. A folder can also hold a **default ACL**, which new files inherit (`acl(5)`). I did not test the mask or default ACLs in a lab.
 
@@ -131,7 +131,7 @@ An ACL has a **mask**: "the maximum access rights that can be granted" to the ex
 
 ### The problem and the idea
 
-Installing software by copying files is fragile: you must find every file, every library it needs, and every file again to remove it. A **package** is an archive of files plus **metadata**: name, version, a list of the other packages it needs (its **dependencies**), and scripts to run on install or removal. A **package manager** keeps a database of what is installed and which package owns every file.
+Installing software by copying files is fragile: every file and every library it needs must be found, and every file found again to remove it. A **package** is an archive of files plus **metadata**: name, version, a list of the other packages it needs (its **dependencies**), and scripts to run on install or removal. A **package manager** keeps a database of what is installed and which package owns every file.
 
 On Ubuntu and Debian the package format is **`.deb`**, and there are two layers:
 
@@ -142,7 +142,7 @@ On Ubuntu and Debian the package format is **`.deb`**, and there are two layers:
 
 Which servers to use is configured in `/etc/apt/sources.list.d/`. Ubuntu 24.04 uses the **deb822** format, with fields `Types`, `URIs`, `Suites`, `Components` and `Signed-By` (`sources.list(5)`). In Lab 6, a source says: packages of type `deb`, from `http://archive.ubuntu.com/ubuntu`, for the suites `noble noble-updates noble-backports`, components `main universe restricted multiverse`, **signed by** `/usr/share/keyrings/ubuntu-archive-keyring.gpg`.
 
-**Why is plain `http://` acceptable?** Because the files are **signed**. `apt-secure(8)`: apt does "signature checking of the Release file for all repositories". The `Release` file lists checksums of the package indexes, which in turn list checksums of the packages, and the `Release` file is signed with the archive's key. So any change on the way (by an attacker, a bad mirror) breaks a checksum or the signature. Repositories whose signature cannot be verified are refused by default. The trust is anchored in the **keyring file** on your disk. (The chain of checksums is my summary of the page; I did not test a tampered repository.)
+**Why is plain `http://` acceptable?** Because the files are **signed**. `apt-secure(8)`: apt does "signature checking of the Release file for all repositories". The `Release` file lists checksums of the package indexes, which in turn list checksums of the packages, and the `Release` file is signed with the archive's key. So any change on the way (by an attacker, a bad mirror) breaks a checksum or the signature. Repositories whose signature cannot be verified are refused by default. The trust is anchored in the **keyring file** on disk. (The chain of checksums is my summary of the page; I did not test a tampered repository.)
 
 The fields mean: **Suites** are release channels (`noble` is the original release, `noble-updates` brings fixes, `noble-security` urgent security fixes, `noble-backports` newer versions of some software); **Components** are sections by licence and support level (I know that `main` is the supported core; the page I fetched only calls them "e.g. main restricted").
 
@@ -164,12 +164,12 @@ The fields mean: **Suites** are release channels (`noble` is the original releas
 
 ### Updates and security
 
-Updates are mostly the same mechanism: the `noble-security` suite delivers fixed versions, and `apt-get upgrade` installs them. Ubuntu can do this **automatically**: Lab 6 shows `unattended-upgrades` enabled and a config with `APT::Periodic::Unattended-Upgrade "1"`. Trade-off: automatic fixes close holes quickly; they also change a running system without you (a restart may be needed for a new kernel or library to take effect: I did not test that).
+Updates are mostly the same mechanism: the `noble-security` suite delivers fixed versions, and `apt-get upgrade` installs them. Ubuntu can do this **automatically**: Lab 6 shows `unattended-upgrades` enabled and a config with `APT::Periodic::Unattended-Upgrade "1"`. Trade-off: automatic fixes close holes quickly; they also change a running system without anyone asking (a restart may be needed for a new kernel or library to take effect: I did not test that).
 
 ### Approaches and trade-offs
 
-- **Distribution packages versus other ways** (snaps, containers, building from source, language package managers). Distribution packages are integrated, signed, and security-patched by one team, but they lag behind upstream. Containers (modules 8 and 9) bundle their own userland and are independent of the host's packages, at the cost of you owning their updates. (General knowledge; I did not compare them.)
-- **Remove versus purge.** `remove` keeps your configuration so a reinstall restores your setup; `purge` leaves no trace. Pick by whether you want the configuration back (Lab 7).
+- **Distribution packages versus other ways** (snaps, containers, building from source, language package managers). Distribution packages are integrated, signed, and security-patched by one team, but they lag behind upstream. Containers (modules 8 and 9) bundle their own userland and are independent of the host's packages, at the cost of owning their updates. (General knowledge; I did not compare them.)
+- **Remove versus purge.** `remove` keeps the configuration so a reinstall restores the setup; `purge` leaves no trace. The choice depends on whether the configuration should come back (Lab 7).
 - **Pinning and holding** a version (`apt-mark hold`) stops a package from upgrading, which protects a working system and also blocks its security fixes. I did not test it.
 
 ---
@@ -551,7 +551,7 @@ ii screen
 - **Before:** the status `ii` (wanted: install, state: installed). `dpkg -L` lists, among others, `/etc/screenrc` and an init script as part of the package. `/etc` and `/etc/init.d` are folders.
 - **After `remove`:** the program is gone (`/usr/bin/screen` does not exist), **but `/etc/screenrc` is still there**, and the status is **`rc`**: removed, configuration remains. (My reading of the two letters: `r` for "removed" and `c` for "config files remain".)
 - **After `purge`:** `/etc/screenrc` is gone and `dpkg -l` says **`un`**: unknown, not installed.
-- This is what lets you remove a service, reinstall it later and find your settings intact. `purge` is for a clean slate.
+- This is what allows a service to be removed, reinstalled later and found with its settings intact. `purge` is for a clean slate.
 
 ### Lab 8: Why minibox extracts its rootfs as root
 
@@ -574,7 +574,7 @@ extracted as root:
 0 0 f
 ```
 
-**How to read it.** The archive holds a file owned by root (UID 0). Extracted by a **normal user**, the file becomes owned by **that user** (1000): a normal user cannot create files owned by someone else, so `tar` does not try. Extracted by **root**, the file keeps its owner, **0**. A root filesystem for a container is full of files that must belong to root (module 5: `setuid` programs, `/etc/shadow`). Extracted as a normal user they would belong to you, and the container's `root` could not be told apart from a normal user. That is why `tests/fetch-rootfs.sh` runs `tar` through `sudo`, and says so in its comment.
+**How to read it.** The archive holds a file owned by root (UID 0). Extracted by a **normal user**, the file becomes owned by **that user** (1000): a normal user cannot create files owned by someone else, so `tar` does not try. Extracted by **root**, the file keeps its owner, **0**. A root filesystem for a container is full of files that must belong to root (module 5: `setuid` programs, `/etc/shadow`). Extracted as a normal user they would belong to the normal user, and the container's `root` could not be told apart from a normal user. That is why `tests/fetch-rootfs.sh` runs `tar` through `sudo`, and says so in its comment.
 
 ---
 
@@ -585,7 +585,7 @@ Commit `46feebd`. This module touches minibox's test scripts, not its C code.
 | Concept | Where | What it shows |
 |---|---|---|
 | Extract as root | [`tests/fetch-rootfs.sh` line 20](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/fetch-rootfs.sh#L20): `$SUDO tar -xzf "$TMP/$FILE" -C "$DEST"`, with the comment "as root, so the files keep their root owner" | Lab 8. |
-| Use `sudo` only if not root | lines [7-8](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/fetch-rootfs.sh#L7): `SUDO=sudo`, then `[ "$(id -u)" -eq 0 ] && SUDO=` | A common script idiom: ask `id -u` (the effective UID, section 2), and do not call `sudo` if you already are root (in a CI container, `sudo` may not even exist). The same pattern is in `tests/run.sh` ([lines 12-13](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/run.sh#L12)). |
+| Use `sudo` only if not root | lines [7-8](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/fetch-rootfs.sh#L7): `SUDO=sudo`, then `[ "$(id -u)" -eq 0 ] && SUDO=` | A common script idiom: ask `id -u` (the effective UID, section 2), and do not call `sudo` if the script already runs as root (in a CI container, `sudo` may not even exist). The same pattern is in `tests/run.sh` ([lines 12-13](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/run.sh#L12)). |
 | Why the tests need root | `mb() { $SUDO "$MB" run "$@" 2>&1; }`, [`tests/run.sh` line 34](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/run.sh#L34) | minibox calls `clone` with namespace flags, which needs `CAP_SYS_ADMIN` (module 8), so every container run goes through `sudo`. |
 | Temp files and clean-up | `TMP=$(mktemp -d)` and `trap 'rm -rf "$TMP"' EXIT` ([lines 15-16](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/fetch-rootfs.sh#L15)) | The download goes to a private temporary folder, removed when the script exits, whatever the outcome. |
 | Packages in CI | `.github/workflows/ci.yml`: `sudo apt-get update && sudo apt-get install -y libseccomp-dev` (lines 18 and 31), on `ubuntu-24.04` | The build needs the seccomp library's headers, a package installed with `apt` (module 9, Lab 5 used the same one). `update` first, so apt knows the current index (section 5). |
@@ -599,7 +599,7 @@ Commit `46feebd`. This module touches minibox's test scripts, not its C code.
 
 *Answer:* `/etc/passwd` must be readable by everyone (programs map UIDs to names), so storing the password hashes there would let anyone try to crack them. They moved to `/etc/shadow`, readable only by root and the `shadow` group; `passwd` keeps an `x` as a pointer.
 
-**2. `bob` is in groups `devs` and `ops`. You run `usermod -G devs bob`. What are his groups now, and what should you have typed?**
+**2. `bob` is in groups `devs` and `ops`. Someone runs `usermod -G devs bob`. What are his groups now, and what should have been typed?**
 
 *Answer:* Only `devs` (plus his primary group): `-G` sets the list and **removes** the others. To add one group, use `usermod -aG devs bob`.
 
@@ -611,7 +611,7 @@ Commit `46feebd`. This module touches minibox's test scripts, not its C code.
 
 *Answer:* New files get bob's **primary group** (`bob`), not `devs`. Set the **set-group-ID bit** on the folder (`chmod 2775`): new files and subfolders inherit the folder's group (Lab 5).
 
-**5. What is the difference between `apt-get remove` and `apt-get purge`, and which tool tells you which package owns `/usr/bin/ls`?**
+**5. What is the difference between `apt-get remove` and `apt-get purge`, and which tool says which package owns `/usr/bin/ls`?**
 
 *Answer:* `remove` deletes the program but keeps its configuration files (status `rc`); `purge` deletes the configuration too (Lab 7). `dpkg -S /usr/bin/ls` says `coreutils` (Lab 6).
 

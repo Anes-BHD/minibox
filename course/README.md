@@ -21,9 +21,9 @@ Every module has the same parts:
 7. Five review questions with answers, and one practical exercise
 8. Sources, and what was and was not verified
 
-**Output labels.** Every output block says where it came from. **[RAN]** means I ran it on Ubuntu 24.04.5 with kernel 6.8.0-155-generic on x86-64 and pasted what it printed. **[NOT RUN]** means I did not run it. Your numbers will differ. The shape should match.
+**Output labels.** Every output block says where it came from. **[RAN]** means I ran it on Ubuntu 24.04.5 with kernel 6.8.0-155-generic on x86-64 and pasted what it printed. **[NOT RUN]** means I did not run it. Numbers will differ. The shape should match.
 
-**Safety labels.** Each lab says whether it is *Safe* (only reads), *Needs sudo* (root rights), or *Changes the system* (could break something). Run everything in an Ubuntu 24.04 VM, never on your main machine. The `Changes the system` labs always say how to undo the change.
+**Safety labels.** Each lab says whether it is *Safe* (only reads), *Needs sudo* (root rights), or *Changes the system* (could break something). Run everything in an Ubuntu 24.04 VM, never on the main machine. The `Changes the system` labs always say how to undo the change.
 
 **Sources.** Facts are checked against man pages (the ones installed on the VM match man7.org), the kernel documentation at docs.kernel.org, and the kernel headers on the VM. Where a source could not be fetched or does not say what I wanted, the module says so.
 
@@ -31,11 +31,11 @@ Every module has the same parts:
 
 ## Outline
 
-I changed your syllabus in three ways (your module 8 became two, your module 9 became three, and tools appear where the idea appears). The reasons are below the table.
+I changed the requested syllabus in three ways (its module 8 became two, its module 9 became three, and tools appear where the idea appears). The reasons are below the table.
 
 <a id="modules"></a>
 
-| # | Module | You will be able to explain | minibox anchor | Status |
+| # | Module | What it explains | minibox anchor | Status |
 |---|---|---|---|---|
 | 1 | [What a kernel is](01-what-a-kernel-is.md) | user space vs kernel space, rings, system calls, monolithic vs microkernel, container vs VM | `sys_pivot_root`, `clone`, `allowed_syscalls[]` | written |
 | 2 | [Linux architecture](02-linux-architecture.md) | the boot sequence from power-on to PID 1, how a syscall is dispatched, the main subsystems | the order of work in `child_main` | written |
@@ -53,18 +53,18 @@ I changed your syllabus in three ways (your module 8 became two, your module 9 b
 
 ### What I changed and why
 
-- **Your module 8 became two (modules 8 and 9).** Namespaces and cgroups explain *what a container is*. Capabilities and seccomp explain *what a container may do*. Each is deep, and minibox has real code for each, so one module would be either too long or too shallow.
-- **Your module 9 became three (modules 10, 11 and 12).** Users, packages, systemd, logs, storage, SSH and firewalls are separate skills. Putting them in one module would give a list of commands without understanding. SSH and the firewall go last because they need the networking from module 7.
+- **The requested module 8 became two (modules 8 and 9).** Namespaces and cgroups explain *what a container is*. Capabilities and seccomp explain *what a container may do*. Each is deep, and minibox has real code for each, so one module would be either too long or too shallow.
+- **The requested module 9 became three (modules 10, 11 and 12).** Users, packages, systemd, logs, storage, SSH and firewalls are separate skills. Putting them in one module would give a list of commands without understanding. SSH and the firewall go last because they need the networking from module 7.
 - **Tools appear where the idea appears.** `strace` is already in module 1, because it makes system calls visible. `ps` and `/proc` appear from module 1 too. Module 13 then brings all the tools together on failures, instead of introducing them cold.
 - **Boot appears twice.** Module 2 gives the big picture, from firmware to PID 1. Module 11 returns to it when it covers systemd.
 
-I kept your order otherwise: kernel basics, then processes, memory, files, devices and networking, then the isolation features built from them, then administration, then troubleshooting.
+I kept the requested order otherwise: kernel basics, then processes, memory, files, devices and networking, then the isolation features built from them, then administration, then troubleshooting.
 
 ---
 
 ## Setting up
 
-Use an Ubuntu 24.04 VM. If you followed the minibox project you already have one (a Multipass VM). I ran the labs in two Multipass VMs: the existing `minibox-lab` for everything that uses minibox, and a throwaway VM, made for this course and deleted afterwards, for the labs that change the system (users, systemd units, disks, the firewall). To make your own: `multipass launch 24.04 --name lab` (**[NOT RUN]**: I did not run this exact command; the throwaway VM was created the same way).
+Use an Ubuntu 24.04 VM. Anyone who followed the minibox project already has one (a Multipass VM). I ran the labs in two Multipass VMs: the existing `minibox-lab` for everything that uses minibox, and a throwaway VM, made for this course and deleted afterwards, for the labs that change the system (users, systemd units, disks, the firewall). To make a new one: `multipass launch 24.04 --name lab` (**[NOT RUN]**: I did not run this exact command; the throwaway VM was created the same way).
 
 Install the tools the labs use (**Needs sudo**, changes the system by installing packages):
 
@@ -187,7 +187,7 @@ Every keyword the course defines, with the module where it is explained (the fir
 | **privilege level / mode** | A setting of the CPU that decides which instructions are allowed. | 1 |
 | **privileged instruction** | An instruction only allowed in the highest privilege level. | 1 |
 | **process** | A running program. | 1, 3 |
-| **process group** | A set of processes that receive a signal together, for example when you press Ctrl+C. | 3 |
+| **process group** | A set of processes that receive a signal together, for example when Ctrl+C is pressed. | 3 |
 | **program** | A file full of instructions. | 1 |
 | **pseudo-filesystem (`/proc`)** | A folder of files whose content comes from the kernel's memory, not from disk. | 1, 5 |
 | **ptrace** | A kernel feature that lets one process stop, watch and control another. | 1, 13 |
@@ -204,12 +204,12 @@ Every keyword the course defines, with the module where it is explained (the fir
 | **seccomp** | A kernel feature that filters which system calls a process may make. | 1, 9 |
 | **service** | A unit that runs a program. | 11 |
 | **setuid / setgid / sticky bit** | Special permission bits: run as the file's owner or group; new files inherit the folder's group; only the owner may delete in a shared folder. | 5 |
-| **shell** | The program that reads the commands you type, such as bash. | 1 |
+| **shell** | The program that reads typed commands, such as bash. | 1 |
 | **signal** | A short message the kernel sends to a process. | 1, 3 |
 | **socket** | The kernel object a program uses to send and receive over a network. | 7 |
 | **socket activation** | systemd listening on a port and starting the service only when someone connects. | 11, 12 |
 | **SSH / sshd** | The encrypted remote-login protocol and its server program. | 12 |
-| **ssh-agent** | A program that holds unlocked private keys so you type a passphrase once. | 12 |
+| **ssh-agent** | A program that holds unlocked private keys so the passphrase is typed once. | 12 |
 | **strace** | A tool that shows the system calls a process makes. | 1, 13 |
 | **subsystem** | One major part of the kernel, such as process management, memory, the file system layer, or the network stack. | 2 |
 | **sudo / sudoers** | The tool that runs one command with more rights, and the file that says who may. | 10 |

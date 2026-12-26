@@ -2,7 +2,7 @@
 
 *About 130 minutes with the labs. Needs: the Ubuntu 24.04 VM with `gcc`, `libseccomp-dev` and `libcap2-bin` (`sudo apt-get install -y build-essential libseccomp-dev libcap2-bin`). Builds on modules [1](01-what-a-kernel-is.md) to [8](08-namespaces-and-cgroups.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain why "root can do everything" is a design problem, and how capabilities split it up
 - read the `Cap*` lines of `/proc/<pid>/status` and decode them
@@ -14,13 +14,13 @@
 
 **Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64. Labs 1 to 7 used the throwaway VM, Lab 8 the minibox VM. Process IDs and timestamps change on every run.
 
-**Safety labels.** Labs 1, 2 and 6 only read (**Safe**). Labs 3, 4 and 5 use `sudo` but change nothing outside their own command. Lab 5 compiles a C program, and one of its runs is **killed by the kernel on purpose** (it is a normal process that dies; no harm). Lab 8 **switches minibox's protections off on purpose**, inside a container in a VM. Nothing in this module needs you to break anything on the host. Never switch protections off on a real machine.
+**Safety labels.** Labs 1, 2 and 6 only read (**Safe**). Labs 3, 4 and 5 use `sudo` but change nothing outside their own command. Lab 5 compiles a C program, and one of its runs is **killed by the kernel on purpose** (it is a normal process that dies; no harm). Lab 8 **switches minibox's protections off on purpose**, inside a container in a VM. Nothing in this module breaks anything on the host. Never switch protections off on a real machine.
 
 ---
 
 ## 1. The problem
 
-In module 5 you saw that the user `root` (user ID 0) skips the permission checks. In module 8 you saw that a container is an ordinary process, and minibox's container process **is root**: user ID 0, the same as on the host, because minibox has no user namespace. If "root" means "may do anything", then one bug or one wrong command in a container is a bug on the host.
+Module 5 showed that the user `root` (user ID 0) skips the permission checks. Module 8 showed that a container is an ordinary process, and minibox's container process **is root**: user ID 0, the same as on the host, because minibox has no user namespace. If "root" means "may do anything", then one bug or one wrong command in a container is a bug on the host.
 
 Namespaces (what it sees) and cgroups (how much it uses) do not answer a third question: **what is it allowed to do?** For example:
 
@@ -56,7 +56,7 @@ The problem: the whole program runs as all-powerful root. A bug in `passwd` is a
 
 `capabilities(7)`: the kernel "divides the privileges traditionally associated with superuser into distinct units", called **capabilities**, which can be enabled and disabled independently. The kernel checks for the **specific capability** a given operation needs. Lab 3 shows that "root" really means "UID 0 plus all capabilities".
 
-The ones you will meet most (descriptions from `capabilities(7)`, in my words):
+The ones that come up most (descriptions from `capabilities(7)`, in my words):
 
 | Capability | What it allows |
 |---|---|
@@ -85,7 +85,7 @@ A thread does not simply "have" or "not have" capabilities. It has five **sets**
 
 | Set (field) | Meaning, from `capabilities(7)` |
 |---|---|
-| **Effective** (`CapEff`) | the set the kernel actually **checks** when you try something |
+| **Effective** (`CapEff`) | the set the kernel actually **checks** when a process tries something |
 | **Permitted** (`CapPrm`) | a "limiting superset" of what the thread may put into its effective set |
 | **Inheritable** (`CapInh`) | capabilities preserved across `execve` (in the cases described below) |
 | **Ambient** (`CapAmb`) | capabilities preserved across `execve` of a program that is **not** privileged |
@@ -131,14 +131,14 @@ Module 1: every request to the kernel is a **system call**. The kernel has hundr
 `seccomp(2)` describes two modes:
 
 - **Strict**: only `read`, `write`, `_exit` and `sigreturn` are allowed. Everything else kills the process. Too rigid for real programs.
-- **Filter**: "the system calls allowed are defined by a pointer to a" **Berkeley Packet Filter (BPF)** program: a small program that runs inside the kernel and looks at the call. You rarely write BPF by hand. The library **libseccomp** (used by minibox) builds it from rules like "allow `read`; return an error for `mount`".
+- **Filter**: "the system calls allowed are defined by a pointer to a" **Berkeley Packet Filter (BPF)** program: a small program that runs inside the kernel and looks at the call. BPF is rarely written by hand. The library **libseccomp** (used by minibox) builds it from rules like "allow `read`; return an error for `mount`".
 
 ### What the filter sees
 
 The kernel passes the filter a `seccomp_data` structure: the **syscall number**, the **architecture** (`arch`), the instruction pointer, and the **six argument values** (`seccomp(2)`). Two limits matter:
 
 - A filter looks at argument **values only**, not at memory pointed to. The kernel doc: BPF programs may not dereference pointers. So a filter can say "`socket` with domain `AF_INET`", but cannot read the filename passed to `open`. This is deliberate: memory could change between the check and the use (a time-of-check/time-of-use race).
-- You must check the **architecture**: the same number means different calls on 32-bit and 64-bit x86. The kernel doc: "Always check the arch value!". libseccomp does it for you.
+- The filter must check the **architecture**: the same number means different calls on 32-bit and 64-bit x86. The kernel doc: "Always check the arch value!". libseccomp does it automatically.
 
 That second limit explains a detail in minibox: `clone3` passes its flags in a **struct** (a pointer), which a filter cannot read. So minibox answers `clone3` with "not implemented" (`ENOSYS`), and libc falls back to plain `clone`, whose flags are an argument it can check (section 8).
 
@@ -159,8 +159,8 @@ To install a filter, the caller must either have `CAP_SYS_ADMIN` in its user nam
 
 | Default action | Rules | Effect |
 |---|---|---|
-| **Allow** | list the **forbidden** calls | easy to write; but a call you forgot is allowed, and new kernel calls are allowed by default |
-| **Deny** (error) | list the **allowed** calls | safer: anything new or forgotten is blocked; but programs that need a call you did not list **break** |
+| **Allow** | list the **forbidden** calls | easy to write; but a forgotten call is allowed, and new kernel calls are allowed by default |
+| **Deny** (error) | list the **allowed** calls | safer: anything new or forgotten is blocked; but programs that need a call that is not on the list **break** |
 
 minibox uses the second approach: `seccomp_init(SCMP_ACT_ERRNO(EPERM))` and a list of allowed names (195 allowed, Lab 8).
 
@@ -171,7 +171,7 @@ minibox uses the second approach: `seccomp_init(SCMP_ACT_ERRNO(EPERM))` and a li
 Capabilities and seccomp are built into the kernel's core. A **Linux Security Module** is a plug-in framework that lets an extra policy engine add its own checks (kernel doc: "a mechanism for various security checks to be hooked by new kernel extensions"). The kernel docs list, among others, **AppArmor**, **SELinux**, **Smack**, **TOMOYO**, **Yama**, **LoadPin**, **SafeSetID** and **Landlock**. Only one "major" module such as AppArmor or SELinux is active at a time; the capabilities module is always present, and "minor" ones such as Yama can be stacked.
 
 - **AppArmor** (the kernel doc: a "MAC style security extension") is **mandatory access control** (MAC): rules written by the administrator, that the process cannot change, decide which files, capabilities and network operations a program may use, by **path**. Ubuntu uses AppArmor by default. **SELinux** (Red Hat family) does a similar job with labels on files and processes rather than paths. (The "by path" and "labels" descriptions are general knowledge.)
-- **Yama** controls `ptrace`: `ptrace_scope` 0 is classic permissions; 1 restricts tracing to a process's own descendants (or an explicit declaration); 2 requires `CAP_SYS_PTRACE`; 3 forbids attaching altogether and cannot be changed (kernel doc). My VM has 1. That is why, on Ubuntu, you cannot `strace -p` an unrelated process of your own without `sudo`.
+- **Yama** controls `ptrace`: `ptrace_scope` 0 is classic permissions; 1 restricts tracing to a process's own descendants (or an explicit declaration); 2 requires `CAP_SYS_PTRACE`; 3 forbids attaching altogether and cannot be changed (kernel doc). My VM has 1. That is why, on Ubuntu, `strace -p` on an unrelated process of the same user needs `sudo`.
 - **Landlock** and **lockdown** are also present on this VM (Lab 6). I did not use them.
 
 The module 8 surprise on Ubuntu 24.04 (a user namespace restricted by AppArmor) came from an LSM: capabilities said "yes", AppArmor said "no". **Every layer can only remove permissions, never add them.**
@@ -182,7 +182,7 @@ The module 8 surprise on Ubuntu 24.04 (a user namespace restricted by AppArmor) 
 
 ![Diagram: layered security checks a dangerous request must pass: namespaces, seccomp, capabilities, LSM, no_new_privs.](images/d9_1.png)
 
-I do not claim the order of the checks inside the kernel: Lab 8 can tell you that two layers each block `mount`, but not which one answers first. (Seccomp is consulted when the system call is made; capability and LSM checks happen inside the call. That order is my understanding, not something I tested.)
+I do not claim the order of the checks inside the kernel: Lab 8 can show that two layers each block `mount`, but not which one answers first. (Seccomp is consulted when the system call is made; capability and LSM checks happen inside the call. That order is my understanding, not something I tested.)
 
 **Trade-offs:**
 
@@ -350,7 +350,7 @@ ping: => missing cap_net_raw+p capability or setuid?
 **How to read it.**
 
 - `setpriv --no-new-privs` set the flag before running the command: `NoNewPrivs: 1`. (The `setpriv(8)` page returned 404 when I tried to fetch it, so I know this option only from its effect here.)
-- **`sudo` refuses**: the setuid bit on `/usr/bin/sudo` no longer gives root, so sudo cannot work, and tells you so. The second line of the message mentions containers: a container that runs `sudo` inside needs the flag off.
+- **`sudo` refuses**: the setuid bit on `/usr/bin/sudo` no longer gives root, so sudo cannot work, and says so. The second line of the message mentions containers: a container that runs `sudo` inside needs the flag off.
 - **`ping` fails too**: it relies on its file capability (Lab 2), which `no_new_privs` also removes. The message says exactly that: "missing cap_net_raw+p capability or setuid?" (This is also why minibox sets `ping_group_range`, module 7: `ping` can fall back to an ICMP datagram socket that does not need the capability.)
 
 ### Lab 5: Write a seccomp filter
@@ -478,9 +478,9 @@ Seccomp_filters:	1
 
 - **`errno` mode.** Before the filter, `chdir` works. After `seccomp_load`, `/proc/self/status` shows `Seccomp: 2` (filter mode) with one filter. The same `chdir("/")` now returns `-1` with `Operation not permitted` (`EPERM`): the kernel never ran the call. **The child created by `fork` is filtered too**, and so is the `grep` it ran with `exec`, whose own status shows `Seccomp: 2`: filters are inherited and survive `execve`, as `seccomp(2)` says.
 - **`kill` mode.** The rule is `SCMP_ACT_KILL_PROCESS`. The process died at the first `chdir`: no "after" line, exit status **159**. That is 128 + 31, the shell's way of reporting "killed by signal 31". Bash's text, `Bad system call`, is the name of that signal, `SIGSYS`. (The signal number 31 and the name are from my memory of `signal(7)`; I did not check them in this module.) The bytes are still printed because I turned off output buffering with `setvbuf`; without it, the lines would be lost when the process is killed (my first version lost them).
-- **`nonnp` mode, as a normal user.** I skipped `no_new_privs` **and** told libseccomp not to set it. The kernel refused to install the filter. `seccomp(2)` says the error is `EACCES` when you have neither `CAP_SYS_ADMIN` nor `no_new_privs`. **libseccomp reported `Operation canceled (-125)` instead.** I did not find out why the code differs, only that it fails and that it is the missing `no_new_privs` that matters (next line).
+- **`nonnp` mode, as a normal user.** I skipped `no_new_privs` **and** told libseccomp not to set it. The kernel refused to install the filter. `seccomp(2)` says the error is `EACCES` when the caller has neither `CAP_SYS_ADMIN` nor `no_new_privs`. **libseccomp reported `Operation canceled (-125)` instead.** I did not find out why the code differs, only that it fails and that it is the missing `no_new_privs` that matters (next line).
 - **`nonnp` mode, as root.** It works: `NoNewPrivs: 0` and `Seccomp: 2`. Root has `CAP_SYS_ADMIN`, the other way the man page allows. (The `head -4` closes the pipe early, which is why I do not show an exit status for this run.)
-- **Two things I got wrong first.** My first version of the program used `getppid` as the call to block. It returned `-1` but `errno` stayed `none`; I did not look into why, and switched to `chdir`, whose C library wrapper sets `errno` normally. Also, in that version `nonnp` mode **still showed `NoNewPrivs: 1`**: **libseccomp sets `no_new_privs` by itself when you call `seccomp_load`**. The line `seccomp_attr_set(ctx, SCMP_FLTATR_CTL_NNP, 0)` turns that off. (I know this from the observation; I did not fetch the page about that attribute.)
+- **Two things I got wrong first.** My first version of the program used `getppid` as the call to block. It returned `-1` but `errno` stayed `none`; I did not look into why, and switched to `chdir`, whose C library wrapper sets `errno` normally. Also, in that version `nonnp` mode **still showed `NoNewPrivs: 1`**: **libseccomp sets `no_new_privs` by itself when `seccomp_load` is called**. The line `seccomp_attr_set(ctx, SCMP_FLTATR_CTL_NNP, 0)` turns that off. (I know this from the observation; I did not fetch the page about that attribute.)
 
 ### Lab 6: Security modules, and a hardened service
 
@@ -689,7 +689,7 @@ Commit `46feebd`. The whole sandbox is one function, and it runs as the last thi
 
 ## 10. Review questions
 
-**1. Why can't you say "root can do anything", and what does root actually have?**
+**1. Why is "root can do anything" wrong, and what does root actually have?**
 
 *Answer:* Root is user ID 0, which by default also holds **all capabilities** (41 on this kernel, `CapEff: 000001ffffffffff`). The kernel checks the specific capability for each operation. Remove one (`CAP_CHOWN`, say) and root can no longer do that one thing (Lab 3).
 
@@ -718,16 +718,16 @@ Commit `46feebd`. The whole sandbox is one function, and it runs as the last thi
 **Do this** (in the VM):
 
 1. Make a folder `/tmp/pub` with a public file `hello` and a file `secret` that is mode 600.
-2. Write a script that serves `/tmp/pub` with `python3 -m http.server` on a port you pass, bound to `127.0.0.1`. Run it as root and fetch both files with `curl`: what HTTP codes do you get?
+2. Write a script that serves `/tmp/pub` with `python3 -m http.server` on a port passed as an argument, bound to `127.0.0.1`. Run it as root and fetch both files with `curl`: which HTTP codes come back?
 3. Now run it again with `capsh --drop=...` so that root cannot bypass file permissions. Which two capabilities? Check `CapEff` of the server in `/proc/<pid>/status`. Fetch the files again.
-4. **Predict first:** would it still work if the secret were owned by `root` instead of you (mode 600)? Why or why not? Then test it.
+4. **Predict first:** would it still work if the secret were owned by `root` instead of the normal user (mode 600)? Why or why not? Then test it.
 5. Run the sandboxed version of something that needs a port below 1024, with every capability dropped except one. Which one? (Hint: Lab 3.)
 6. Clean up: stop the servers, remove the folder and the script.
 
 <details>
 <summary>Solution (try first)</summary>
 
-Steps 1 to 3 are Lab 7 and its output: with full root, both files give `200`; with `cap_dac_override` and `cap_dac_read_search` dropped, `hello` gives `200` and `secret` gives `404`, and `CapEff` is `000001fffffffff9`. Put the script in `/tmp`, not in your home folder, or root without those capabilities cannot even run it.
+Steps 1 to 3 are Lab 7 and its output: with full root, both files give `200`; with `cap_dac_override` and `cap_dac_read_search` dropped, `hello` gives `200` and `secret` gives `404`, and `CapEff` is `000001fffffffff9`. Put the script in `/tmp`, not in the home folder, or root without those capabilities cannot even run it.
 
 Step 4 (prediction, not run): a file **owned by root** with mode 600 is readable by root **as the owner**, without any capability, so the server would still serve it (`200`). I did observe this with `/etc/shadow`, which is owned by root: it stayed readable after dropping the two capabilities. I did not test a root-owned mode-600 file in `/tmp/pub`, only `/etc/shadow`.
 

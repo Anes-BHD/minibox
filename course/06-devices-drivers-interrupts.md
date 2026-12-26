@@ -2,7 +2,7 @@
 
 *About 100 minutes with the labs. Needs: the Ubuntu 24.04 VM. Builds on modules [1](01-what-a-kernel-is.md) to [5](05-filesystems.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain what a device file is, and what "major" and "minor" numbers are
 - tell character devices from block devices, and read `lsblk` and `/proc/devices`
@@ -11,7 +11,7 @@
 - explain what an interrupt is, and read `/proc/interrupts`
 - explain why a container gets only a handful of device files, and what happens if it gets more
 
-**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (the throwaway VM for Labs 1 to 9, the minibox VM for Lab 10). The throwaway VM is a QEMU virtual machine with a virtual disk, so the device names that show up (`QEMU_HARDDISK`, `virtio`) belong to it. Your numbers will differ.
+**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (the throwaway VM for Labs 1 to 9, the minibox VM for Lab 10). The throwaway VM is a QEMU virtual machine with a virtual disk, so the device names that show up (`QEMU_HARDDISK`, `virtio`) belong to it. Numbers will differ.
 
 **Safety labels.** Labs 1 to 6 are **Safe** (a few use `sudo` only to read). Lab 7 loads and unloads a kernel module (**changes the system briefly**). Lab 8 creates device files in `/tmp`, removed afterwards. Lab 9 writes 300 MiB to disk. Lab 10 **turns two container protections off** on purpose and reads 512 bytes of the host's disk. Run Labs 7 to 10 only in a VM.
 
@@ -32,7 +32,7 @@ Linux answers with **device files** and **drivers** (a uniform door to each devi
 
 ### Everything is a file, again
 
-In module 5 you saw that `cat` works on files, on `/proc`, and so on. Linux goes one step further: **hardware too appears as files**, in the folder `/dev`. A program that wants to write to a disk or read random bytes opens a file and uses `read` and `write`, like any other. These special files are **device files** (also called device nodes).
+Module 5 showed that `cat` works on files, on `/proc`, and so on. Linux goes one step further: **hardware too appears as files**, in the folder `/dev`. A program that wants to write to a disk or read random bytes opens a file and uses `read` and `write`, like any other. These special files are **device files** (also called device nodes).
 
 Lab 1 shows them with `ls -l`. Look at the first character of each line:
 
@@ -59,7 +59,7 @@ The two numbers are the **major** and **minor** device numbers. The man page for
 
 So `/dev/sda` is major 8, minor 0, and `/dev/sda1` (the first partition) is 8, 1. The kernel keeps a list of major numbers and who owns them: `cat /proc/devices` (Lab 2). The official allocation list is in the kernel docs, `admin-guide/devices`. It lists, for instance, 3 as `/dev/null`, 5 as `/dev/zero` and 9 as `/dev/urandom` (all with major 1), and 8 as SCSI disks. Disks on virtual machines usually appear as `sd`, even though they are not SCSI. That is a naming convention.
 
-**The file is only a name.** A device file holds no data. It is an inode (module 5) of a special type that says "major M, minor N". When you open it, the kernel looks up the driver registered for M and hands it the request. Lab 8 shows that you can create your own device file with `mknod`, and that a device file with a major number that nobody registered gives an error.
+**The file is only a name.** A device file holds no data. It is an inode (module 5) of a special type that says "major M, minor N". When it is opened, the kernel looks up the driver registered for M and hands it the request. Lab 8 shows that a device file can be created by hand with `mknod`, and that a device file with a major number that nobody registered gives an error.
 
 Creating device files needs the capability `CAP_MKNOD` (`capabilities(7)`: "create special files using mknod(2)"; `mknod(2)` names it in the `EPERM` description). This is why a container does not get it (Lab 10).
 
@@ -80,20 +80,20 @@ These are the three that minibox creates in every container (section 7).
 
 Who creates all these files? Two helpers:
 
-- The kernel itself mounts **devtmpfs** on `/dev` and puts a node there when it finds a device. In Lab 3 of module 5 you saw `udev devtmpfs` mounted on `/dev`.
+- The kernel itself mounts **devtmpfs** on `/dev` and puts a node there when it finds a device. Lab 3 of module 5 showed `udev devtmpfs` mounted on `/dev`.
 - **udev** is a program (a daemon) that listens for **uevents**: messages the kernel sends when a device appears or disappears. `udev(7)` says it manages the permissions of device nodes, creates extra symbolic links such as `/dev/disk/by-label/`, and matches rules against device attributes. (It does not say that udev loads modules.)
 
 Lab 5 shows the symbolic links udev made for my disk: `cloudimg-rootfs -> ../../sda1`.
 
 ### `/sys`: the structured view
 
-In module 2 you met `/sys` as one of the three windows into the kernel. `sysfs(5)` says it provides an interface to kernel data structures, and lists `block`, `bus`, `class`, `devices`, `firmware`, `fs`, `kernel`, `module` and more. (The page itself says it is incomplete, so I describe directory contents from what I saw.) Lab 4 and 5 read from it: the size of the disk, whether it is a rotating disk, the path to the device on the (virtual) PCI bus.
+Module 2 introduced `/sys` as one of the three windows into the kernel. `sysfs(5)` says it provides an interface to kernel data structures, and lists `block`, `bus`, `class`, `devices`, `firmware`, `fs`, `kernel`, `module` and more. (The page itself says it is incomplete, so I describe directory contents from what I saw.) Lab 4 and 5 read from it: the size of the disk, whether it is a rotating disk, the path to the device on the (virtual) PCI bus.
 
 ---
 
 ## 3. Drivers
 
-A **driver** is kernel code that knows how to talk to one kind of hardware. It translates the kernel's generic requests ("read block 100") into the device's own commands. The driver is the reason `cat` does not need to know your disk's brand.
+A **driver** is kernel code that knows how to talk to one kind of hardware. It translates the kernel's generic requests ("read block 100") into the device's own commands. The driver is the reason `cat` does not need to know the disk's brand.
 
 The kernel documents a **driver model**: a common, uniform way of describing buses (such as PCI or USB) and the devices on them, giving each device a directory in sysfs. (The page I fetched is old and short. It does not cover how a driver is matched to a device, so I describe matching only in outline.) The general idea: a bus driver discovers the devices, each device announces an identity, and the kernel finds a driver that says it supports that identity and **binds** them together.
 
@@ -108,7 +108,7 @@ Linux chose monolithic and made drivers **loadable**.
 
 ## 4. Kernel modules
 
-A **kernel module** is a piece of kernel code (usually a driver) in a separate file, with the extension `.ko` (here `.ko.zst`, compressed). It can be loaded into and unloaded from the running kernel. In module 1 you saw `=m` for modules and `=y` for built-in.
+A **kernel module** is a piece of kernel code (usually a driver) in a separate file, with the extension `.ko` (here `.ko.zst`, compressed). It can be loaded into and unloaded from the running kernel. Module 1 showed `=m` for modules and `=y` for built-in.
 
 The tools (all in the `kmod` package; man pages `lsmod(8)`, `modinfo(8)`, `modprobe(8)`, `depmod(8)`):
 
@@ -124,15 +124,15 @@ The tools (all in the `kmod` package; man pages `lsmod(8)`, `modinfo(8)`, `modpr
 
 ### On-demand loading
 
-Modules also load automatically. When a program asks the kernel for something that a module provides, the kernel can call `modprobe` itself, using an **alias**: a name the module declares for what it can do. The `veth` module declares the alias `rtnl-link-veth` (module 1, Lab 2). So when you run `ip link add ... type veth`, the kernel looks for `rtnl-link-veth` and loads the module. Lab 7 shows this happening live. (I did not read the kernel code for the mechanism, and the `modprobe(8)` page I fetched says little about aliases beyond `--show-alias`, so the mechanism is my reading of the observation.)
+Modules also load automatically. When a program asks the kernel for something that a module provides, the kernel can call `modprobe` itself, using an **alias**: a name the module declares for what it can do. The `veth` module declares the alias `rtnl-link-veth` (module 1, Lab 2). So when `ip link add ... type veth` runs, the kernel looks for `rtnl-link-veth` and loads the module. Lab 7 shows this happening live. (I did not read the kernel code for the mechanism, and the `modprobe(8)` page I fetched says little about aliases beyond `--show-alias`, so the mechanism is my reading of the observation.)
 
 ### Dangers and safeguards
 
 A loaded module is **ring 0 code**: it has the power of the kernel itself. So:
 
 - Loading modules needs the capability `CAP_SYS_MODULE` ("load and unload kernel modules", `capabilities(7)`). Module 9 will show that containers must not have it.
-- The kernel remembers when something unusual was loaded: a **taint**. The kernel docs say that loading a proprietary module sets the `P` flag, and an out-of-tree module sets `O`, and that the kernel stays tainted afterwards. You read the state in `/proc/sys/kernel/tainted`: `0` means not tainted. Why does it matter? Developers often ignore bug reports from tainted kernels, since an unknown module may be the cause. My VM showed `0`.
-- A module's removal can have effects you may not expect (Lab 7).
+- The kernel remembers when something unusual was loaded: a **taint**. The kernel docs say that loading a proprietary module sets the `P` flag, and an out-of-tree module sets `O`, and that the kernel stays tainted afterwards. The state is in `/proc/sys/kernel/tainted`: `0` means not tainted. Why does it matter? Developers often ignore bug reports from tainted kernels, since an unknown module may be the cause. My VM showed `0`.
+- Removing a module can have unexpected effects (Lab 7).
 
 ### Approaches and trade-offs
 
@@ -147,12 +147,12 @@ A loaded module is **ring 0 code**: it has the power of the kernel itself. So:
 
 A program asks the disk for a block. The disk takes a millisecond, which for a CPU is a very long time (millions of instructions). The CPU has two ways to find out when the data is ready:
 
-1. **Polling**: keep asking "are you done yet?" in a loop. Simple, but burns CPU time on nothing, and if there are fifty devices, most of the checking is wasted.
+1. **Polling**: keep asking "is it done yet?" in a loop. Simple, but burns CPU time on nothing, and if there are fifty devices, most of the checking is wasted.
 2. **Interrupts**: do something else, and let the device **signal** the CPU when it is ready.
 
 An **interrupt** is a signal from hardware to the CPU that makes it stop what it is doing, save its place, and run a specific piece of kernel code, the **interrupt handler**. When the handler finishes, the CPU resumes the interrupted work. The kernel documentation calls the request line an **IRQ** ("interrupt request"): "an interrupt request from a device", and an IRQ number is "a kernel identifier used to talk about a hardware interrupt source" (`core-api/irq/concepts`). The page does not define the handler or describe how the kernel treats interrupts, so the details below are the standard design, not a quote.
 
-You already met two interrupts without the name:
+Two interrupts have already appeared without the name:
 
 - **The timer interrupt** is how the scheduler preempts a running process (module 3). A hardware clock fires regularly; each firing takes the CPU into the kernel, which can switch processes.
 - **A device interrupt** wakes up a sleeping process when its data has arrived (module 3: the sleeping state).
@@ -280,7 +280,7 @@ exit=1
 5242880
 ```
 
-**How to read it.** `zero` gives zeros, `urandom` gives different bytes every time (yours will differ), `null` swallows what you write, and `full` always fails with `No space left on device` (`ENOSPC`), as `full(4)` says. The last line pulled 5 MiB (5,242,880 bytes) from `/dev/zero`: the device is an endless source. A useful pattern: `dd if=/dev/zero of=file bs=1M count=100` makes a 100 MiB file.
+**How to read it.** `zero` gives zeros, `urandom` gives different bytes every time, `null` swallows whatever is written to it, and `full` always fails with `No space left on device` (`ENOSPC`), as `full(4)` says. The last line pulled 5 MiB (5,242,880 bytes) from `/dev/zero`: the device is an endless source. A useful pattern: `dd if=/dev/zero of=file bs=1M count=100` makes a 100 MiB file.
 
 ### Lab 4: Block devices
 
@@ -343,7 +343,7 @@ cloudimg-rootfs -> ../../sda1
 
 **How to read it.**
 
-- `udevadm info` prints what udev knows. `P:` is the device's path under `/sys/devices`: the disk hangs off a PCI bus (`pci0000:00/0000:00:04.0`), then a `virtio` controller (the virtual-machine hardware), then a SCSI-style host, target and LUN. The `E:` lines are properties: name, type, subsystem and the model, `QEMU_HARDDISK`, which tells you this is a virtual disk.
+- `udevadm info` prints what udev knows. `P:` is the device's path under `/sys/devices`: the disk hangs off a PCI bus (`pci0000:00/0000:00:04.0`), then a `virtio` controller (the virtual-machine hardware), then a SCSI-style host, target and LUN. The `E:` lines are properties: name, type, subsystem and the model, `QEMU_HARDDISK`, which shows this is a virtual disk.
 - `/sys/class` groups devices **by function** (`net`, `block`, ...) rather than by bus. `/sys/class/net/lo/mtu` is the loopback interface's maximum packet size, 65536 (module 7).
 - `/dev/disk/by-label/` holds symbolic links made by **udev**: the filesystem label `cloudimg-rootfs` points to `sda1`. This is the name used by the kernel command line in module 2 (`root=LABEL=cloudimg-rootfs`).
 
@@ -423,13 +423,13 @@ after: 0 veth modules loaded
 
 **How to read it.**
 
-- `modprobe --show-depends bridge` lists what loading `bridge` would do: first `llc`, then `stp`, then `bridge`. **Dependencies are handled for you.** The `-n -v` dry run for `veth` shows one `insmod` (it has none).
+- `modprobe --show-depends bridge` lists what loading `bridge` would do: first `llc`, then `stp`, then `bridge`. **Dependencies are handled automatically.** The `-n -v` dry run for `veth` shows one `insmod` (it has none).
 - Before: neither module loaded. I then ran only `ip link add ... type veth`, and did **not** call `modprobe`. Afterwards, `lsmod` shows `veth` loaded (45,056 bytes). The kernel loaded it **on demand** because it needed the `rtnl-link-veth` alias (module 1). This is what happens the first time minibox runs `--net` on a fresh machine.
 - `modinfo -F` prints one field: the file, the description, the license.
 - **A surprise worth remembering.** `lsmod` said `Used by 0` (and `refcnt` is `0`), so `modprobe -r veth` was allowed, even though a `veth` pair existed. After the removal, my `ip link del vt0` failed with `Cannot find device "vt0"`: removing the module had **removed the interfaces** too. I did not look up why. The lesson I draw from the observation is that "Used by 0" does not mean "nothing uses it", so check before unloading a module on a machine that matters.
 - I did not run `depmod` (the maps were already there).
 
-### Lab 8: Make your own device file
+### Lab 8: Make a device file by hand
 
 *Needs sudo. Creates files in `/tmp` and removes them.*
 
@@ -504,7 +504,7 @@ timer interrupts per second: 31
 
 **How to read it.**
 
-- Only one column, `CPU0`: this VM has 1 CPU. On a multi-core machine you get a column per CPU, and you can see which CPU handles which device.
+- Only one column, `CPU0`: this VM has 1 CPU. A multi-core machine has a column per CPU, which shows which CPU handles which device.
 - Each row is an interrupt source. `virtio0` is probably the network card and `virtio1-request` the disk's request queue (I named them from the line `virtio1` being the disk's path in Lab 5; `virtio0` is my guess). `i8042` is the keyboard and mouse controller. `LOC` ("local timer interrupts") is the scheduler's timer, with 153,889 so far. The `RES`, `CAL` and `TLB` rows are 0 because there is only one CPU, so no CPU needs to signal another (my reading).
 - **Experiment.** The disk's interrupt count went from 31,384 to 31,919: **535 interrupts** to write 300 MiB. That is 300 × 1024 / 535, or about 574 KiB per interrupt. Data moves in big batches, and the device raises one interrupt per completed request. I did not check how many requests there were, so I do not claim a number of blocks per request.
 - **Timer.** About 31 timer interrupts per second on this idle VM, measured over 5 seconds. That is the rate of the scheduler's clock here. It is not a fixed 100 or 250 per second: the kernel may skip ticks when idle (a general fact; my config check printed no `CONFIG_HZ` value I could use).
@@ -604,7 +604,7 @@ minibox never loads a module itself: no `modprobe`, no `init_module` call. The k
 
 **Do this** (in the VM):
 
-1. With `lsblk`, find your root disk and its major and minor number. Check the same numbers with `ls -l /dev/<disk>`. Find the driver name for that major in `/proc/devices` (block section).
+1. With `lsblk`, find the root disk and its major and minor number. Check the same numbers with `ls -l /dev/<disk>`. Find the driver name for that major in `/proc/devices` (block section).
 2. With `udevadm info /dev/<disk>`, find the device's path under `/sys/devices`. Follow the path in `/sys` with `ls`. Which bus does the disk sit on?
 3. Find the interrupt line for the disk in `/proc/interrupts`. Read its count, write 100 MiB with `dd ... oflag=direct`, read it again. How many interrupts per MiB?
 4. Create a device file `/tmp/myzero` that behaves like `/dev/zero`, and show it with `head -c 8 /tmp/myzero | xxd`. Then create one with major 250 and show what `cat` says. Remove both.
@@ -617,7 +617,7 @@ On my VM:
 
 1. `sda` is `8:0`, `ls -l` shows `8, 0`, and `/proc/devices` lists `8 sd` under block devices.
 2. `udevadm info` gave the path `/devices/pci0000:00/0000:00:04.0/virtio1/host0/target0:0:0/0:0:0:0/block/sda`. The disk is behind a (virtual) PCI device with a `virtio` controller.
-3. The line was `27: ... virtio1-request`. 31,384 before and 31,919 after 300 MiB, so 535 interrupts for 300 MiB, or about 1.8 interrupts per MiB. For 100 MiB, expect roughly a third as many (about 180), but I measured only the 300 MiB case. Your count will differ, because the batching depends on the disk and the kernel.
+3. The line was `27: ... virtio1-request`. 31,384 before and 31,919 after 300 MiB, so 535 interrupts for 300 MiB, or about 1.8 interrupts per MiB. For 100 MiB, expect roughly a third as many (about 180), but I measured only the 300 MiB case. The count will differ, because the batching depends on the disk and the kernel.
 4. `sudo mknod -m 666 /tmp/myzero c 1 5` then `head -c 8 /tmp/myzero | xxd` prints eight zero bytes. `sudo mknod -m 666 /tmp/bogus c 250 0; cat /tmp/bogus` printed `No such device or address`. (I ran the null and bogus cases; the `zero` case follows from major 1, minor 5 in Lab 1 and the `zero(4)` description, but I did not run it.) Clean up: `sudo rm /tmp/myzero /tmp/bogus`.
 5. Lab 7 shows the sequence. The unloading worked because `Used by` was 0: the module itself did not count the interface as a user. I did not find out why the interface disappeared with it.
 

@@ -1,8 +1,8 @@
 # Module 1: What a kernel is
 
-*About 90 minutes with the labs. Needs: an Ubuntu 24.04 VM (the same one you used for minibox).*
+*About 90 minutes with the labs. Needs: an Ubuntu 24.04 VM (the same one used for minibox).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain what the kernel is and why programs cannot just do what they like
 - explain the difference between user space and kernel space, and why "root" is not "kernel mode"
@@ -12,15 +12,15 @@
 
 **How to read the labs.** Every output block says where it came from:
 
-- **[RAN]** I ran the command on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, and pasted what it printed. Your numbers (process IDs, addresses) will differ. The shape will match.
+- **[RAN]** I ran the command on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, and pasted what it printed. Numbers such as process IDs and addresses will differ. The shape will match.
 - **[NOT RUN]** I did not run it. None appear in this module.
 
 **Safety labels.** Each lab says what it needs:
 
 - **Safe** means it only reads information.
-- **Needs sudo** means it uses root rights. Run those in the VM, never on your main machine.
+- **Needs sudo** means it uses root rights. Run those in the VM, never on the main machine.
 
-Nothing in this module changes your system, apart from small test files in `/tmp` that you delete at the end.
+Nothing in this module changes the system, apart from small test files in `/tmp` that are deleted at the end.
 
 ---
 
@@ -34,8 +34,8 @@ Without a referee, bad things happen:
 
 - Program A writes over program B's memory, and B crashes.
 - One program grabs the CPU and never lets go.
-- Any program can read any file, including your passwords.
-- Every program must know how to talk to your exact disk model, your exact network card, and every other device.
+- Any program can read any file, including passwords.
+- Every program must know how to talk to the exact disk model, the exact network card, and every other device.
 
 The **kernel** is the referee. It is the one program that is trusted to touch the hardware directly. Every other program asks the kernel for what it needs. The kernel decides whether to say yes.
 
@@ -46,15 +46,15 @@ It does four jobs:
 3. **Hides** hardware differences behind simple interfaces ("write these bytes to this file" works the same on any disk).
 4. **Provides** services: files, networking, timers, processes.
 
-A **program** is a file full of instructions. A **process** is a program that is running. You will meet processes properly in module 3. For now, "process" means "a running program".
+A **program** is a file full of instructions. A **process** is a program that is running. Module 3 covers processes properly. For now, "process" means "a running program".
 
 ### Linux is a kernel, not a whole operating system
 
-An **operating system** is everything you need to use a computer: the kernel, plus libraries, a **shell** (the program that reads the commands you type, such as bash), tools like `ls`, a package manager, and so on.
+An **operating system** is everything needed to use a computer: the kernel, plus libraries, a **shell** (the program that reads typed commands, such as bash), tools like `ls`, a package manager, and so on.
 
 **Linux is only the kernel.** Ubuntu, Debian and Alpine are **distributions**: each one packages the Linux kernel together with its own tools and libraries.
 
-You will prove this in Lab 7: Ubuntu and Alpine are very different systems, and they run on the very same Linux kernel.
+Lab 7 proves this: Ubuntu and Alpine are very different systems, and they run on the very same Linux kernel.
 
 ---
 
@@ -80,14 +80,14 @@ The Linux source code shows this. In `arch/x86/include/asm/segment.h`, the kerne
 
 Other CPU families use other names. I did not verify ARM's naming against a primary source here, so treat that as background knowledge.
 
-The two worlds, with the names you will see everywhere:
+The two worlds, with the names used everywhere:
 
 - **Kernel space**: the kernel's code and data. Runs in ring 0.
-- **User space**: all your programs (the shell, `ls`, nginx, Docker, minibox). Runs in ring 3.
+- **User space**: all the programs a user runs (the shell, `ls`, nginx, Docker, minibox). Runs in ring 3.
 
 ### The memory is split too
 
-Every process sees **virtual addresses**: numbers that look like locations in memory, but that the CPU translates to real RAM locations behind the scenes. Module 4 explains how. For now, you only need this: **a process cannot name another process's memory**, and the address range is split into two halves.
+Every process sees **virtual addresses**: numbers that look like locations in memory, but that the CPU translates to real RAM locations behind the scenes. Module 4 explains how. For now, only this matters: **a process cannot name another process's memory**, and the address range is split into two halves.
 
 On 64-bit x86 with the usual setup (called 4-level paging: the way the CPU translates virtual addresses, explained in module 4), the kernel documentation gives:
 
@@ -95,7 +95,7 @@ On 64-bit x86 with the usual setup (called 4-level paging: the way the CPU trans
 - a huge unused gap
 - kernel space: from `0xffff800000000000` upward
 
-You will see both kinds of address in Lab 4.
+Lab 4 shows both kinds of address.
 
 ### "Root" is not kernel mode
 
@@ -103,9 +103,9 @@ This is the most common confusion, and a favourite interview question.
 
 **Root** (user ID 0) is a *user account* that the kernel treats as special when it checks permissions. The man page `capabilities(7)` says that privileged processes (effective user ID 0) bypass all kernel permission checks. That is about **permission checks**.
 
-**Ring 0** is a *CPU mode*. A program running as root is still in ring 3. It is allowed to ask the kernel for more, but it still cannot run a privileged instruction itself. You will prove this in Lab 5.
+**Ring 0** is a *CPU mode*. A program running as root is still in ring 3. It is allowed to ask the kernel for more, but it still cannot run a privileged instruction itself. Lab 5 proves this.
 
-If you remember one sentence from this module: **root is a permission level in software; ring 0 is a privilege level in hardware.**
+One sentence to remember from this module: **root is a permission level in software; ring 0 is a privilege level in hardware.**
 
 ---
 
@@ -129,13 +129,13 @@ Take `echo hi`. Here is the journey of the word "hi":
 4. The kernel looks at the number, checks the arguments (is this a valid file? is this program allowed?), and does the work.
 5. The kernel puts the result in `rax` and returns to ring 3. The program continues.
 
-If something failed, the kernel returns a negative error number. The wrapper turns that into `-1` and stores the error code in a variable called `errno`. This is how `ENOENT` ("no such file") reaches your C code (`intro(2)`, section RETURN VALUE).
+If something failed, the kernel returns a negative error number. The wrapper turns that into `-1` and stores the error code in a variable called `errno`. This is how `ENOENT` ("no such file") reaches C code (`intro(2)`, section RETURN VALUE).
 
-Some syscalls have no wrapper in glibc. A program can still use them through `syscall(number, ...)`, a function that does steps 2 and 3 for you (`syscall(2)`).
+Some syscalls have no wrapper in glibc. A program can still use them through `syscall(number, ...)`, a function that does steps 2 and 3 itself (`syscall(2)`).
 
 ### Why this matters for containers
 
-There is no other door. Everything a container can do to the machine, it does through syscalls. So whoever controls the syscalls controls the container. That is exactly how **seccomp** works (a kernel feature that filters syscalls; module 9). Your minibox filter is a list of the doors that are left open.
+There is no other door. Everything a container can do to the machine, it does through syscalls. So whoever controls the syscalls controls the container. That is exactly how **seccomp** works (a kernel feature that filters syscalls; module 9). The minibox filter is a list of the doors that are left open.
 
 ---
 
@@ -163,7 +163,7 @@ A middle path: some services run in the kernel, some outside. Some other operati
 
 ### Where Linux sits
 
-**Linux is monolithic, with loadable modules.** A **kernel module** is a piece of kernel code (often a driver) kept in a separate file and loaded into the running kernel on demand. A loaded module runs in ring 0 like the rest of the kernel, so it is still monolithic. But you do not have to build every feature in permanently.
+**Linux is monolithic, with loadable modules.** A **kernel module** is a piece of kernel code (often a driver) kept in a separate file and loaded into the running kernel on demand. A loaded module runs in ring 0 like the rest of the kernel, so it is still monolithic. But not every feature has to be built in permanently.
 
 When Linux is built, each feature is set to one of three states:
 
@@ -171,7 +171,7 @@ When Linux is built, each feature is set to one of three states:
 - `m`: built as a module (loaded when needed)
 - `n`: not built at all
 
-You will see both `y` and `m` in Lab 2.
+Lab 2 shows both `y` and `m`.
 
 ### A bit of history
 
@@ -181,7 +181,7 @@ Decades later, Linux runs most servers and phones, so the debate was not settled
 
 ### Containers versus virtual machines
 
-You know Docker and Kubernetes, so here is the part that connects them to this module.
+This is the part that connects Docker and Kubernetes to this module.
 
 - A **virtual machine (VM)** runs a **whole separate kernel** on virtual hardware, supervised by a **hypervisor** (software that creates and runs VMs). Strong separation, but each VM carries its own kernel.
 - A **container** is a normal process (or group of processes) on the host. It runs on the **same kernel as the host**. Linux features called **namespaces** (a restricted view of the system) and **cgroups** (limits on resources) give it its boundaries. Module 8 covers both.
@@ -236,7 +236,7 @@ Linux version 6.8.0-155-generic (buildd@lcy02-amd64-014) (x86_64-linux-gnu-gcc-1
 
 - `uname` prints information about the running kernel. `-r` is the **release**, `-m` is the machine type (the CPU family).
 - `6.8.0` is the upstream Linux version. `-155-generic` is Ubuntu's own build number and flavour. That naming is Ubuntu's convention, not a kernel.org rule.
-- `/proc/version` is a file that the kernel generates on the fly when you read it. Per `proc_version(5)`, it identifies the running kernel. Here you see which compiler built it. `/proc` is a **pseudo-filesystem**: it looks like a folder of files, but the content comes from the kernel's memory, not from disk. You will use it a lot.
+- `/proc/version` is a file that the kernel generates on the fly when it is read. Per `proc_version(5)`, it identifies the running kernel. Here it shows which compiler built the kernel. `/proc` is a **pseudo-filesystem**: it looks like a folder of files, but the content comes from the kernel's memory, not from disk. It gets used constantly.
 
 ### Lab 2: The kernel is a program with options
 
@@ -278,11 +278,11 @@ srcversion:     20072A44461AB497AA33750
 depends:        
 ```
 
-(The `lsmod | head -4` output is cut to 4 lines on purpose. Yours will list more modules.)
+(The `lsmod | head -4` output is cut to 4 lines on purpose. A real machine lists more modules.)
 
 **How to read it.**
 
-- `/boot/config-<release>` is the build configuration of your kernel. `=y` means built in. `=m` means module. The features minibox depends on (namespaces, cgroups, seccomp) are `y`: always there. `veth` and `bridge`, the pieces behind `--net`, are `m`.
+- `/boot/config-<release>` is the build configuration of the running kernel. `=y` means built in. `=m` means module. The features minibox depends on (namespaces, cgroups, seccomp) are `y`: always there. `veth` and `bridge`, the pieces behind `--net`, are `m`.
 - `lsmod` lists loaded modules (it formats `/proc/modules`, per `lsmod(8)`). `Used by` counts what depends on each one.
 - `modinfo veth` shows a module's file under `/lib/modules/...`. Its `description` says "Virtual Ethernet Tunnel": a **veth** is a virtual network cable with a card at each end. minibox creates one in `veth_create` ([`src/minibox.c:1047`](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1047)) and a bridge in `bridge_create` (line 1028).
 
@@ -352,8 +352,8 @@ ffffffff84afe990 T __x64_sys_write
 
 - The first two lines are a process's own memory: the **heap** (memory it asks for while running) and the **stack** (its working space for function calls). Both addresses are small enough to sit in the user half: the stack at `0x7ffc...` is below `0x00007fffffffffff`.
 - `/proc/kallsyms` is the kernel's symbol list (`proc_kallsyms(5)`): the names and addresses of kernel functions. `__x64_sys_write` is the kernel side of the `write` syscall from section 3. Its real address, `0xffffffff84afe990`, is in the upper half (above `0xffff800000000000`).
-- A normal user sees `0000000000000000`. The kernel hides its addresses on purpose, because they help an attacker. The setting is `kptr_restrict` (kernel docs, `admin-guide/sysctl/kernel`): `1` means addresses are hidden unless you hold a special permission. Ubuntu uses 1 here. Do not assume the docs default (0) applies on your distribution.
-- Your address will differ from mine.
+- A normal user sees `0000000000000000`. The kernel hides its addresses on purpose, because they help an attacker. The setting is `kptr_restrict` (kernel docs, `admin-guide/sysctl/kernel`): `1` means addresses are hidden unless the process holds a special permission. Ubuntu uses 1 here. Do not assume the docs default (0) applies on every distribution.
+- The address differs from machine to machine.
 
 ### Lab 5: Root cannot use ring 0
 
@@ -424,7 +424,7 @@ write(1, "hi\n", 3hi
   0.00    0.000000           0        31           mmap
 ```
 
-(The second table is cut to the first rows. Yours will have more.)
+(The second table is cut to the first rows. A real run has more.)
 
 **How to read it.**
 
@@ -449,7 +449,7 @@ host:      6.8.0-155-generic  PRETTY_NAME="Ubuntu 24.04.5 LTS"
 container: 6.8.0-155-generic  PRETTY_NAME="Alpine Linux v3.25"
 ```
 
-**How to read it.** Same kernel, different distribution. The container has Alpine's files, but the moment it asks "what kernel are you?", the answer comes from the host's kernel. A container has no kernel of its own. A VM boots its own kernel, so it could report a different release.
+**How to read it.** Same kernel, different distribution. The container has Alpine's files, but the moment it asks which kernel is running, the answer comes from the host's kernel. A container has no kernel of its own. A VM boots its own kernel, so it could report a different release.
 
 ---
 
@@ -464,7 +464,7 @@ Commit `46feebd`. Links open the exact lines on GitHub.
 | Asking the kernel for memory | `mmap(...)` at [line 1323](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1323) | The child's stack comes from the kernel. |
 | Setting the hostname | `sethostname(...)` at [line 1243](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1243), in `child_main` | A syscall that only changes the container's own view (module 8). |
 | The list of open doors | `allowed_syscalls[]` at [line 371](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L371) | The seccomp filter's allowlist (module 9). |
-| Watching the doors | `trace_loop`, [line 836](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L836) | Your own strace. |
+| Watching the doors | `trace_loop`, [line 836](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L836) | A small strace of its own. |
 
 The whole file is user-space code. It never runs in ring 0. Everything it achieves, it achieves by asking the kernel.
 
@@ -484,7 +484,7 @@ The whole file is user-space code. It never runs in ring 0. Everything it achiev
 
 *Answer:* No. Root is a user account that the kernel treats specially when checking permissions. It is still running in ring 3, so the CPU refuses a privileged instruction. Lab 5 showed the same crash as a normal user. Root and ring 0 are different things.
 
-**4. Describe what happens between `write(1, "hi\n", 3)` in your program and the text appearing on the terminal.**
+**4. Describe what happens between `write(1, "hi\n", 3)` in a program and the text appearing on the terminal.**
 
 *Answer:* The glibc wrapper puts the syscall number in `rax` and the arguments in `rdi`, `rsi` and `rdx`, then runs the `syscall` instruction. The CPU switches to ring 0 and jumps into the kernel. The kernel checks the arguments, finds what file descriptor 1 refers to, hands the bytes to the terminal, and returns the byte count in `rax`. The CPU drops back to ring 3, and the wrapper returns 3.
 
@@ -510,10 +510,10 @@ Hints: `getpid()` gives the process ID. The `uname()` function (header `<sys/uts
 
 1. Compile it **statically** (`gcc -static`), so it carries its own copy of the C library. Alpine uses a different C library than Ubuntu, so a normal build would not run there.
 2. Run it on the host. Run it again under `strace -e trace=uname,getpid,write ./kinfo`.
-3. Copy it into a **temporary copy** of your rootfs (not the real one) and run it in minibox with `--trace`.
-4. Answer: Which syscalls did you see in both runs? Which numbers differ, and why? Why is the kernel release the same?
+3. Copy it into a **temporary copy** of the rootfs (not the real one) and run it in minibox with `--trace`.
+4. Answer: Which syscalls appear in both runs? Which numbers differ, and why? Why is the kernel release the same?
 
-Needs sudo for the copy and the minibox run. VM only. Delete the temporary rootfs when you finish.
+Needs sudo for the copy and the minibox run. VM only. Delete the temporary rootfs when finished.
 
 <details>
 <summary>Solution (try first)</summary>

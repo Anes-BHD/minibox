@@ -2,29 +2,29 @@
 
 *About 120 minutes with the labs. Needs: the Ubuntu 24.04 VM (a throwaway one). Builds on modules [7](07-networking.md) (networking, netfilter), [9](09-capabilities-seccomp-security.md) (security), [10](10-admin-users-permissions-packages.md) (users) and [11](11-admin-systemd-logs-storage.md) (systemd).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain how SSH proves who the server is and who the user is, in plain words
 - create a key pair, authorize it, and log in with it
-- read `sshd` configuration, harden it, and test it without locking yourself out
+- read `sshd` configuration, harden it, and test it without locking the administrator out
 - diagnose the five most common "Permission denied (publickey)" causes from the server log
 - use SSH for a tunnel and for a single forced command
 - explain a firewall as a list of rules at netfilter hooks, with a default policy
 - write an `nftables` ruleset, check it before loading, and explain why rule order and `ct state` matter
 - use `ufw` safely, with a rollback timer
 
-**Labs and labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, in the throwaway VM (OpenSSH 9.6p1, `nft` and `ufw` 0.36.2). Ports, PIDs and key fingerprints are different on every run: yours will not match.
+**Labs and labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, in the throwaway VM (OpenSSH 9.6p1, `nft` and `ufw` 0.36.2). Ports, PIDs and key fingerprints are different on every run: other runs will not match.
 
-**Safety labels.** Lab 1 and 5 only read (**Safe**). Labs 2 to 4 start a **second** `sshd`, on port 2222 and only on `127.0.0.1`, and create two temporary users. **They never touch the real `sshd` on port 22.** Labs 6 and 7 build a **network namespace** (module 8) and load firewall rules **inside it**; the only change that touches the VM's own firewall is Lab 7, which switches `ufw` on for a minute **with a timer that switches it off again**. **A firewall rule that blocks SSH can lock you out of a remote machine for good, and an edit to `sshd_config` that breaks `sshd` can do the same.** Practise in a VM, and keep a second session open.
+**Safety labels.** Lab 1 and 5 only read (**Safe**). Labs 2 to 4 start a **second** `sshd`, on port 2222 and only on `127.0.0.1`, and create two temporary users. **They never touch the real `sshd` on port 22.** Labs 6 and 7 build a **network namespace** (module 8) and load firewall rules **inside it**; the only change that touches the VM's own firewall is Lab 7, which switches `ufw` on for a minute **with a timer that switches it off again**. **A firewall rule that blocks SSH can lock the administrator out of a remote machine for good, and an edit to `sshd_config` that breaks `sshd` can do the same.** Practise in a VM, and a second session should stay open.
 
 ---
 
 ## 1. The problem
 
-You rent a machine in a data centre. You cannot sit in front of it. Two questions:
+Take a machine rented in a data centre. Nobody can sit in front of it. Two questions:
 
-1. **How do you get a shell on it safely?** The network between you and the machine is not trusted: anyone along the way can read or alter what you send. You need to be sure that you are talking to *your* machine, and the machine needs to be sure that you are *you*.
-2. **How do you decide who may talk to which of its ports?** A machine runs many services. Most should be reachable by few people, or by nobody outside.
+1. **How does a user get a shell on it safely?** The network between the user and the machine is not trusted: anyone along the way can read or alter what is sent. The user has to be sure of talking to the right machine, and the machine has to be sure of who is connecting.
+2. **How is it decided who may talk to which of its ports?** A machine runs many services. Most should be reachable by few people, or by nobody outside.
 
 SSH answers the first; a **firewall** answers the second.
 
@@ -38,24 +38,24 @@ SSH answers the first; a **firewall** answers the second.
 
 ### Trust has two directions
 
-**1. The client must know it reached the right server.** Every server has **host keys**, long-lived key pairs stored in `/etc/ssh/` (Lab 1: `ssh_host_ed25519_key` is mode `rw-------`, owned by root, with a public half `.pub`). On first contact, the client shows the **fingerprint** (a short hash) of the server's public key, and you are expected to compare it with a trusted source. If you accept, the client saves the key in `~/.ssh/known_hosts` (`ssh(1)`: "a fingerprint of the server's public key is presented to the user"). **Next time, the key must match.** If it does not, ssh warns and refuses (Lab 3, step 6). That is the defence against someone pretending to be your server (a **man-in-the-middle**, someone who sits between you and the server and relays your traffic). The weak point is the first connection: if you accept a fingerprint without checking, you may be trusting the wrong machine. This model is called **trust on first use**.
+**1. The client must know it reached the right server.** Every server has **host keys**, long-lived key pairs stored in `/etc/ssh/` (Lab 1: `ssh_host_ed25519_key` is mode `rw-------`, owned by root, with a public half `.pub`). On first contact, the client shows the **fingerprint** (a short hash) of the server's public key, and the user is expected to compare it with a trusted source. After the user accepts, the client saves the key in `~/.ssh/known_hosts` (`ssh(1)`: "a fingerprint of the server's public key is presented to the user"). **Next time, the key must match.** If it does not, ssh warns and refuses (Lab 3, step 6). That is the defence against someone pretending to be the server (a **man-in-the-middle**, someone who sits between client and server and relays the traffic). The weak point is the first connection: accepting a fingerprint without checking may mean trusting the wrong machine. This model is called **trust on first use**.
 
-**2. The server must know who you are.** Two main ways:
+**2. The server must know who is connecting.** Two main ways:
 
-- **Password:** you type a secret, the server compares it. Anyone who guesses or steals it is you. Bots on the internet try common passwords against every `sshd`, all day.
-- **Public key:** you hold a **private key** that never leaves your machine, and the server holds only the matching **public key**. To log in, your client **signs** data with the private key; the server checks the signature with the public key. `RFC 4252` section 7 puts it this way: "the possession of a private key serves as authentication". The server learns that you hold the private key without ever receiving it. What is signed, according to the RFC, includes the **session identifier** (from the key exchange) and the request fields, so a signature cannot be replayed in another session. (My summary of RFC 4252 section 7 as the helper read it; I did not test replay.)
+- **Password:** the user types a secret and the server compares it. Anyone who guesses or steals it is that user. Bots on the internet try common passwords against every `sshd`, all day.
+- **Public key:** the user holds a **private key** that never leaves the client machine, and the server holds only the matching **public key**. To log in, the client **signs** data with the private key; the server checks the signature with the public key. `RFC 4252` section 7 puts it this way: "the possession of a private key serves as authentication". The server learns that the client holds the private key without ever receiving it. What is signed, according to the RFC, includes the **session identifier** (from the key exchange) and the request fields, so a signature cannot be replayed in another session. (My summary of RFC 4252 section 7 as the helper read it; I did not test replay.)
 
 Public-key authentication is both safer (a long random key, no secret travels) and more convenient (no typing).
 
 ### Key pairs and files
 
-`ssh-keygen -t ed25519 -f NAME` makes a key pair: `NAME` (private) and `NAME.pub` (public). **ed25519** is a modern key type; `ssh-keygen(1)` lists it among the choices (and says the default type is ecdsa; I picked ed25519 explicitly, as in the labs). `-N ''` means "no passphrase"; with a passphrase the private key file is encrypted and you type the passphrase to use it, or load it into an **agent** once (below). `ssh-keygen -lf FILE` prints a **fingerprint**.
+`ssh-keygen -t ed25519 -f NAME` makes a key pair: `NAME` (private) and `NAME.pub` (public). **ed25519** is a modern key type; `ssh-keygen(1)` lists it among the choices (and says the default type is ecdsa; I picked ed25519 explicitly, as in the labs). `-N ''` means "no passphrase"; with a passphrase the private key file is encrypted and the passphrase has to be typed to use it, or load it into an **agent** once (below). `ssh-keygen -lf FILE` prints a **fingerprint**.
 
 | File | What | Rules |
 |---|---|---|
-| `~/.ssh/id_ed25519` (client) | your private key | must not be readable by others: "ssh will simply ignore a private key file if it is accessible by others" (`ssh(1)`). Lab 3 shows the warning |
+| `~/.ssh/id_ed25519` (client) | the user's private key | must not be readable by others: "ssh will simply ignore a private key file if it is accessible by others" (`ssh(1)`). Lab 3 shows the warning |
 | `~/.ssh/id_ed25519.pub` | the public half | safe to share |
-| `~/.ssh/known_hosts` (client) | the host keys you have accepted | ssh hashes the host names on Ubuntu (Lab 2 shows `\|1\|...`) |
+| `~/.ssh/known_hosts` (client) | the host keys already accepted | ssh hashes the host names on Ubuntu (Lab 2 shows `\|1\|...`) |
 | `~/.ssh/authorized_keys` (**server**, in the *target user's* home) | the public keys allowed to log in as that user | one key per line |
 | `/etc/ssh/sshd_config` (+ `sshd_config.d/*.conf`) | server settings | Lab 1 |
 | `/etc/ssh/ssh_host_*_key` (+ `.pub`) | the server's identity | private ones `rw-------` root |
@@ -86,8 +86,8 @@ The settings that matter most for security:
 
 ### Tunnels, agents and automation
 
-- **Port forwarding.** `ssh -L 8080:127.0.0.1:8000 user@host` makes your **local** port 8080 lead, through the encrypted connection, to port 8000 **as seen from the server** (`ssh(1)`: "forwards connections to a local TCP port ... to a host and port on the remote side"). It reaches a service that listens only on the server's `127.0.0.1`. Lab 4 does it.
-- **The agent.** `ssh-agent` is "a program to hold private keys used for public key authentication" (`ssh-agent(1)`). You unlock a passphrase-protected key once with `ssh-add`; later logins use the agent without asking. Lab 4 shows it, with a throwaway passphrase.
+- **Port forwarding.** `ssh -L 8080:127.0.0.1:8000 user@host` makes the **local** port 8080 lead, through the encrypted connection, to port 8000 **as seen from the server** (`ssh(1)`: "forwards connections to a local TCP port ... to a host and port on the remote side"). It reaches a service that listens only on the server's `127.0.0.1`. Lab 4 does it.
+- **The agent.** `ssh-agent` is "a program to hold private keys used for public key authentication" (`ssh-agent(1)`). A passphrase-protected key is unlocked once with `ssh-add`; later logins use the agent without asking. Lab 4 shows it, with a throwaway passphrase.
 - **Forced commands** (above) are the right tool for scripts and deploys.
 
 ### Hardening: a checklist
@@ -96,16 +96,16 @@ The settings that matter most for security:
 2. **No direct root login:** `PermitRootLogin no`; log in as a normal user and use `sudo` (module 10).
 3. **Limit who may log in:** `AllowUsers` or a group.
 4. **Few tries:** `MaxAuthTries` low.
-5. **Turn off what you do not use:** forwarding of X11 and agent, with `X11Forwarding no`.
+5. **Turn off what is not used:** forwarding of X11 and agent, with `X11Forwarding no`.
 6. **Keep it patched:** module 10.
-7. **Test before you trust it:** `sshd -t`, then a **second session** that stays open while you test a new one.
+7. **Test before relying on it:** `sshd -t`, then a **second session** that stays open while a new one is tested.
 
 ### Approaches and trade-offs
 
-- **Keys versus passwords.** Keys remove guessing, and cost you key management: a lost laptop holds the key (use a passphrase), and a departed colleague's key must be removed from every `authorized_keys`. For many machines, teams use **certificates** or central systems; I did not test those.
+- **Keys versus passwords.** Keys remove guessing, and cost key management: a lost laptop holds the key (use a passphrase), and a departed colleague's key must be removed from every `authorized_keys`. For many machines, teams use **certificates** or central systems; I did not test those.
 - **A different port.** Moving `sshd` off port 22 reduces log noise from bots; it does not stop a scanner (general knowledge, not tested). Do not count it as security.
 - **Rate limiting and ban tools** (such as `fail2ban`) add protection against guessing; with keys only they matter less. I did not test any.
-- **Agent forwarding** (`ssh -A`) lets a remote machine use your agent; whoever controls that machine can use your keys while you are connected (general knowledge; I did not test). Prefer `ProxyJump` through a **bastion host** (a single hardened entry machine), which I also did not test.
+- **Agent forwarding** (`ssh -A`) lets a remote machine use the local agent; whoever controls that machine can use the keys while the user is connected (general knowledge; I did not test). Prefer `ProxyJump` through a **bastion host** (a single hardened entry machine), which I also did not test.
 - **Trust on first use** is convenient and open to a first-contact attack. Compare fingerprints from a second channel (the cloud console, for example) when it matters.
 
 ---
@@ -127,8 +127,8 @@ Module 7 introduced **netfilter**: places inside the kernel's network code where
 
 ### Two ways to build a firewall
 
-- **Default allow** (policy `accept`, rules that block specific things). Easy to start; everything you forget stays open.
-- **Default deny** (policy `drop`, rules that allow specific things). Safer; everything you forget stays closed, and you must remember what you need (SSH first, or you are locked out).
+- **Default allow** (policy `accept`, rules that block specific things). Easy to start; everything forgotten stays open.
+- **Default deny** (policy `drop`, rules that allow specific things). Safer; everything forgotten stays closed, and what is needed has to be remembered (SSH first, or the administrator is locked out).
 
 Servers normally use default deny for incoming traffic. Outgoing is usually left open, which is the choice `ufw` also makes by default (Lab 7: `deny (incoming), allow (outgoing)`).
 
@@ -161,8 +161,8 @@ Order matters: **rules run top to bottom and the first verdict wins.** The commo
 - **Default deny** is safe and unforgiving; **default allow** is forgiving and leaky.
 - **`drop` versus `reject`.** `drop` hides the port from scanners and makes honest clients wait for a timeout (3 seconds in module 7); `reject` gives a fast, clear error. Many admins drop packets from the internet and reject from the internal network.
 - **Host firewall versus network firewall.** A host firewall protects each machine from its neighbours; a network firewall protects a whole zone. Do not rely on the second to excuse the first.
-- **`nft` directly versus `ufw`.** `ufw` is quick for the common cases and hard to extend; `nft` can express anything, and you must hold the whole ruleset in your head.
-- **The lock-out risk.** Every change to a remote machine's firewall can cut your own session. Habits that prevent it: allow SSH **before** enabling, keep a second session, test rules with `-c`, and use a **rollback timer** (Lab 7).
+- **`nft` directly versus `ufw`.** `ufw` is quick for the common cases and hard to extend; `nft` can express anything, and the whole ruleset has to be held in the head.
+- **The lock-out risk.** Every change to a remote machine's firewall can cut the administrator's own session. Habits that prevent it: allow SSH **before** enabling, keep a second session, test rules with `-c`, and use a **rollback timer** (Lab 7).
 
 ---
 
@@ -397,7 +397,7 @@ uid=1001(alice) gid=1001(alice) groups=1001(alice)
 3. **A home folder that others can write.** The client sees only `Permission denied`; **the explanation is in the server's log**: `Authentication refused: bad ownership or modes for directory /home/alice`. After `chmod 750`, the same key works. When the client says nothing useful, **read the server's log** (`journalctl -u ssh` on a normal system; here my file from `-E`).
 4. **A user who is not in `AllowUsers`.** The key is valid and the answer is still `Permission denied`; the log says `User bob ... not allowed because not listed in AllowUsers`.
 5. **Too many tries.** With `MaxAuthTries 2`, a client that offers three wrong keys is **disconnected after the second**: `Too many authentication failures`. I believe this bites people who have many keys in an agent, because ssh offers them one after another (general knowledge; not tested). `IdentitiesOnly=yes` with `-i`, as in these labs, avoids it.
-6. **A changed host key.** I stopped the server, made a new host key and restarted it. The client prints a large **`REMOTE HOST IDENTIFICATION HAS CHANGED!`** warning and `Host key verification failed`, **even though `StrictHostKeyChecking=accept-new` was on**: `accept-new` accepts *new* hosts only. A reinstalled server really does look like this; so does an attack, so check before you accept. `ssh-keygen -R` removes the old entry, and the next login records the new key (the line `known_hosts updated` appears) and succeeds.
+6. **A changed host key.** I stopped the server, made a new host key and restarted it. The client prints a large **`REMOTE HOST IDENTIFICATION HAS CHANGED!`** warning and `Host key verification failed`, **even though `StrictHostKeyChecking=accept-new` was on**: `accept-new` accepts *new* hosts only. A reinstalled server really does look like this; so does an attack, so check before accepting. `ssh-keygen -R` removes the old entry, and the next login records the new key (the line `known_hosts updated` appears) and succeeds.
 
 ### Lab 4: A tunnel, a forced command, the agent, and clean-up
 
@@ -462,7 +462,7 @@ left: sshd on 2222: 0, users alice/bob: 0, real sshd: active
 
 **How to read it.**
 
-1. **The tunnel.** `python3 -m http.server` listens on **`127.0.0.1:8000`**: reachable only from this machine. `ssh -L 8080:127.0.0.1:8000` made the **`ssh` process** listen on **`127.0.0.1:8080`** (and `[::1]:8080` on IPv6). `curl` to port 8080 returned the page: the request went into the encrypted connection and came out at port 8000 *as seen by the server*. This is how you reach a database or a dashboard that is not exposed to the network. (Here client and server are the same machine, so the trick is invisible; with a real remote server, port 8000 would be on the remote machine.)
+1. **The tunnel.** `python3 -m http.server` listens on **`127.0.0.1:8000`**: reachable only from this machine. `ssh -L 8080:127.0.0.1:8000` made the **`ssh` process** listen on **`127.0.0.1:8080`** (and `[::1]:8080` on IPv6). `curl` to port 8080 returned the page: the request went into the encrypted connection and came out at port 8000 *as seen by the server*. This is how to reach a database or a dashboard that is not exposed to the network. (Here client and server are the same machine, so the trick is invisible; with a real remote server, port 8000 would be on the remote machine.)
 2. **A forced command.** The key in `authorized_keys` has `restrict,command="echo only-this-runs"`. Asking to run `cat /etc/passwd` printed **`only-this-runs`**: the server ran **its** command and ignored mine. This is the tool for deploy keys and backups.
 3. **Passphrase and agent.** A key with a passphrase cannot be used in `BatchMode` (there is nobody to type it): `Permission denied (publickey)`. After `ssh-add` unlocked it (my `SSH_ASKPASS` script answered the prompt non-interactively with the **throwaway passphrase**; never put a real passphrase in a script) the agent holds it, `ssh-add -l` lists its fingerprint, and **a login without `-i` works**: ssh asked the agent to sign. `ssh-agent -k` stops the agent (`echo Agent pid ... killed;` is a line meant to be `eval`ed by a shell).
 4. **Cleanup:** the second `sshd` is stopped, the users and files are removed, and **the real `sshd` is still `active`.**
@@ -595,12 +595,12 @@ without the established rule: nc: connect to 10.77.0.1 port 9999 (tcp) timed out
 - **After loading the ruleset (policy drop):** ports 22 and 80 and ping work, **3306 times out**: the packet is dropped, nobody answers, the client waits for its timeout (here 2 s from `-w 2`). That is the `drop` behaviour of module 7. `nft list ruleset` shows the **counters**: one packet for each allowed rule, and **two for the last rule** (`reached the end`): the 3306 SYN and, I believe, one retransmission after about a second. (A **SYN** is the first packet of a TCP connection; counting only the first packets is also why the accepted rules show 1: the rest of an accepted connection matches `ct state established` earlier.) I did not capture the packets to confirm the retransmission. (Later, in [module 13, Lab 4](13-troubleshooting.md), the retransmits of a dropped SYN came faster than I expected, so my "about a second" is a guess I could not confirm.)
 - **Order:** `nft insert rule` puts a `drop` **at the top** of the chain, above `accept`: port 80 now times out although the accept rule is still there. First verdict wins. Re-loading the file with `flush ruleset` restored it. Loading a file that starts with `flush ruleset` **replaces** the old rules in one go; the man page text I read did not say whether the replacement is atomic, so I do not claim it.
 - **A counter does not decide:** the last rule is a `counter` with no verdict; a **reject rule appended after it** is still reached, and port 3306 now **fails at once** with `Connection refused` instead of timing out: reject, as in module 7.
-- **Check before loading:** `nft -c -f` reports a syntax error with the **line and column** (`bad.nft:9:9-12`, the typo `dprt`) and loads nothing. It is the habit that prevents a typo from locking you out.
+- **Check before loading:** `nft -c -f` reports a syntax error with the **line and column** (`bad.nft:9:9-12`, the typo `dprt`) and loads nothing. It is the habit that prevents a typo from locking the administrator out.
 - **The reply path:** the namespace connects **out** to the host's port 9999 (the output chain is untouched, so it is allowed). With `ct state established,related accept`, the host's reply gets in and the connection **succeeds**. Remove that one rule and the **reply is dropped by the default policy**: the connection **times out**, although we allowed nothing wrong. A default-deny firewall without the `established` rule breaks everything that starts from the inside, such as DNS and `apt`.
 
 ### Lab 7: `ufw` on the VM, with a rollback timer
 
-*Needs sudo. **Changes the system for about a minute**: enables `ufw` on the VM itself, then resets it. **If you adapt this on a remote machine, the timer line is the safety net: do not skip it.** Removes the namespace and the files of Labs 6 and 7 at the end.*
+*Needs sudo. **Changes the system for about a minute**: enables `ufw` on the VM itself, then resets it. **If this is adapted for a remote machine, the timer line is the safety net: do not skip it.** Removes the namespace and the files of Labs 6 and 7 at the end.*
 
 ```bash
 cd /tmp/s12fw
@@ -794,14 +794,14 @@ User ubuntu from 10.77.0.1 not allowed because not listed in AllowUsers
 
 ## 7. Where this shows up in minibox
 
-Commit `46feebd`. minibox has no SSH, and it does **not** install firewall rules: the networking of module 7 stops at the **bridge**. The README leaves the firewall part to you.
+Commit `46feebd`. minibox has no SSH, and it does **not** install firewall rules: the networking of module 7 stops at the **bridge**. The README leaves the firewall part to the user.
 
 | Concept | Where | What it shows |
 |---|---|---|
 | The NAT rule | [`README.md` lines 61-66](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/README.md#L61): `sudo iptables -t nat -A POSTROUTING -s 10.200.0.0/24 ! -o minibox0 -j MASQUERADE` | A **netfilter rule** typed by hand: in the `nat` table's `POSTROUTING` hook, packets from the container network that do not leave through the bridge get the host's address (module 7, Lab 7). This is a rule of the kind in section 3, in the older `iptables` spelling, which the `nf_tables` backend (Lab 5) turns into nftables |
 | Forwarding | the line before it in the README: `sudo sysctl -w net.ipv4.ip_forward=1` | Lab 5 showed forwarding `0` by default |
 | The bridge | `NET_BRIDGE "minibox0"` and `NET_PREFIX 24`, [`src/minibox.c` L36-37](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L36); created in `net_setup_host`, [L1142](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1142) | A virtual switch in the host's network namespace, with `10.200.0.1/24`; Lab 6's `veth` pair, built by minibox through netlink instead of `ip` |
-| Containers behind the host's rules | `eth0` of the container is plugged into that bridge (`veth_create`, `link_set_master`) | The host's firewall sees container traffic at the `input` hook (to the host) and the `forward` hook (through it). If you enable `ufw` on a machine that runs minibox with `--net`, I would expect its default policy to block the forwarded traffic; I did not test minibox with `ufw` on |
+| Containers behind the host's rules | `eth0` of the container is plugged into that bridge (`veth_create`, `link_set_master`) | The host's firewall sees container traffic at the `input` hook (to the host) and the `forward` hook (through it). If `ufw` is enabled on a machine that runs minibox with `--net`, I would expect its default policy to block the forwarded traffic; I did not test minibox with `ufw` on |
 | The test that talks to the host | [`tests/run.sh` line 165](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/tests/run.sh#L165): `nc -w2 10.200.0.1 9000` from the container | A container connects **to the host** over the bridge: the same direction as Lab 6's last test, and it would fail with a default-drop firewall that lacks a matching rule |
 | Why a container needs no `sshd` | minibox runs one command and attaches its terminal | `sshd` is for logging into a machine that **keeps running**; a container is usually entered with the runtime's own exec mechanism (such as `docker exec`, which uses `setns` from module 8). I did not examine how Docker does it |
 
@@ -809,15 +809,15 @@ Commit `46feebd`. minibox has no SSH, and it does **not** install firewall rules
 
 ## 8. Review questions
 
-**1. You connect to a server for the first time and ssh shows a fingerprint. What is it, why does ssh show it, and what happens on the next connection if the server presents a different one?**
+**1. A user connects to a server for the first time and ssh shows a fingerprint. What is it, why does ssh show it, and what happens on the next connection if the server presents a different one?**
 
-*Answer:* A hash of the server's public host key. ssh shows it so that *you* can check you reached the right machine (trust on first use); if you accept, it is stored in `~/.ssh/known_hosts`. On a later connection a different key triggers the `REMOTE HOST IDENTIFICATION HAS CHANGED` warning and a refusal (Lab 3, step 6): either the server was reinstalled or someone is impersonating it.
+*Answer:* A hash of the server's public host key. ssh shows it so that the user can check that the connection reached the right machine (trust on first use); once accepted, it is stored in `~/.ssh/known_hosts`. On a later connection a different key triggers the `REMOTE HOST IDENTIFICATION HAS CHANGED` warning and a refusal (Lab 3, step 6): either the server was reinstalled or someone is impersonating it.
 
-**2. How does public-key authentication prove who you are without sending a secret?**
+**2. How does public-key authentication prove who is connecting without sending a secret?**
 
-*Answer:* Your client signs data from the session with the private key, which stays on your machine; the server checks the signature with the public key it has in `authorized_keys`. It learns that you hold the private key without receiving it (RFC 4252, section 7). The signed data includes the session identifier, so a signature cannot be reused in another session.
+*Answer:* The client signs data from the session with the private key, which stays on the client machine; the server checks the signature with the public key it has in `authorized_keys`. The server learns that the client holds the private key without receiving it (RFC 4252, section 7). The signed data includes the session identifier, so a signature cannot be reused in another session.
 
-**3. `ssh alice@host` says `Permission denied (publickey)`, and the key is right. Name three causes and where you would look.**
+**3. `ssh alice@host` says `Permission denied (publickey)`, and the key is right. Name three causes and where to look.**
 
 *Answer:* (any three of) the private key file is readable by others (client warns), the home folder or `.ssh` is writable by others (server log: `bad ownership or modes`), the user is not in `AllowUsers` (log), too many keys offered so `MaxAuthTries` is exceeded (`Too many authentication failures`), the public key is not in the right user's `authorized_keys`, the server does not allow the method. **Look in the server log first** (`journalctl -u ssh`), and use `ssh -v` on the client (Lab 3).
 

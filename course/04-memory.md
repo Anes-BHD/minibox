@@ -2,7 +2,7 @@
 
 *About 110 minutes with the labs. Needs: the Ubuntu 24.04 VM and `gcc`. Builds on modules [1](01-what-a-kernel-is.md) to [3](03-processes-and-scheduling.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain virtual memory, pages, page tables and page faults, in plain words
 - explain why a program can "have" 512 MiB and use almost none of it
@@ -11,9 +11,9 @@
 - explain swap and overcommit, and what they trade away
 - explain how the OOM killer picks a victim, why exit code 137 shows up, and how a container's memory limit triggers it
 
-**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64. Most labs used a throwaway VM with 1 CPU and about 1 GB of RAM, so memory runs out quickly. Lab 8 used the minibox VM. Your numbers will differ.
+**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64. Most labs used a throwaway VM with 1 CPU and about 1 GB of RAM, so memory runs out quickly. Lab 8 used the minibox VM. Numbers will differ.
 
-**Safety labels.** Labs 1 to 4 are **Safe**. Lab 5 **changes the system, harmlessly** (it drops the file cache, which the kernel refills). Lab 6 creates a swap file and removes it. Lab 7 **deliberately runs the machine out of memory** and a process gets killed. Run Labs 5 to 7 only in a VM you can afford to lose, never on a machine with work in progress. Lab 8 needs `sudo` and minibox.
+**Safety labels.** Labs 1 to 4 are **Safe**. Lab 5 **changes the system, harmlessly** (it drops the file cache, which the kernel refills). Lab 6 creates a swap file and removes it. Lab 7 **deliberately runs the machine out of memory** and a process gets killed. Run Labs 5 to 7 only in a VM that can be lost, never on a machine with work in progress. Lab 8 needs `sudo` and minibox.
 
 ---
 
@@ -21,7 +21,7 @@
 
 A computer has a fixed amount of **RAM** (random-access memory: fast, temporary storage that holds the data programs are working on). Fifty programs want to use it at once. This causes four problems:
 
-1. **Protection.** Program A must not be able to read or overwrite program B's data. (In module 1 you saw that this is a main job of the kernel.)
+1. **Protection.** Program A must not be able to read or overwrite program B's data. (Module 1 showed that this is a main job of the kernel.)
 2. **Fitting.** The programs together may want more memory than the machine has.
 3. **Simplicity.** A programmer should not have to know where in RAM the program ended up, or what else is running.
 4. **Waste.** Most programs ask for much more memory than they use at any moment.
@@ -34,14 +34,14 @@ The solution is **virtual memory**: every process gets its own imaginary memory,
 
 ### Addresses
 
-Every byte of RAM has a number, its **address**. A program uses addresses to say where its data is. In module 1 you saw such addresses, like `0x7ffc3a127000`.
+Every byte of RAM has a number, its **address**. A program uses addresses to say where its data is. Module 1 showed such addresses, like `0x7ffc3a127000`.
 
 There are two kinds:
 
 - A **physical address** is a real location in RAM chips.
 - A **virtual address** is the number a program uses. It does not point at RAM directly. The CPU **translates** every virtual address to a physical one, each time a program touches memory.
 
-Why translate? Because the translation is different for every process. Process A's virtual address `0x1000` and process B's `0x1000` can lead to different places in RAM. Neither can even name the other's memory. That gives you protection (problem 1) and simplicity (problem 3) at once. The kernel documentation says virtual memory abstracts physical memory from applications and provides protection and controlled sharing of data between processes (`admin-guide/mm/concepts`).
+Why translate? Because the translation is different for every process. Process A's virtual address `0x1000` and process B's `0x1000` can lead to different places in RAM. Neither can even name the other's memory. That gives protection (problem 1) and simplicity (problem 3) at once. The kernel documentation says virtual memory abstracts physical memory from applications and provides protection and controlled sharing of data between processes (`admin-guide/mm/concepts`).
 
 ### Pages
 
@@ -61,7 +61,7 @@ Each page-table entry says whether the virtual page currently has a physical pag
 
 1. **The page was never given RAM yet** (the program just allocated it and now touches it for the first time). The kernel finds a free page frame, fills it with zeros, records it in the page table and lets the program continue. This is called **demand paging**: memory is given out when first used, not when requested.
 2. **The page's content is somewhere else** (in a file on disk, or in swap). The kernel reads it in, then continues.
-3. **The access is not allowed** (the address is not part of the program's memory at all, or a write to read-only memory). The kernel sends the process `SIGSEGV`, the "Segmentation fault" you saw in module 1.
+3. **The access is not allowed** (the address is not part of the program's memory at all, or a write to read-only memory). The kernel sends the process `SIGSEGV`, the "Segmentation fault" from module 1.
 
 Cases 1 and 2 differ in cost. `getrusage(2)` calls a fault that needs no disk I/O a **minor fault** and one that needs I/O a **major fault**. Lab 2 counts minor faults.
 
@@ -82,13 +82,13 @@ Tools like `top` and `ps` show both, often as `VIRT`/`VSZ` and `RES`/`RSS`. When
 `/proc/<pid>/maps` lists every region of a process's address space (`proc_pid_maps(5)`). The columns are: address range, permissions (`r` read, `w` write, `x` execute, `p` private copy-on-write or `s` shared), offset into the file, device, inode, and path. Regions come in two kinds:
 
 - **File-backed**: the content comes from a file. The program's own code, and the shared libraries (like `libc`), are mapped from their files, read-only and executable.
-- **Anonymous**: no file behind it. Starts as zeros. The **heap** (memory a program asks for while running) and the **stack** (the working space for function calls) are anonymous. So is anything you get from `malloc` of a large size.
+- **Anonymous**: no file behind it. Starts as zeros. The **heap** (memory a program asks for while running) and the **stack** (the working space for function calls) are anonymous. So is anything returned by `malloc` of a large size.
 
 The system call that creates a region is **`mmap`** (`mmap(2)`): "create a new mapping in the virtual address space". `MAP_ANONYMOUS` means no file, zero-filled. `MAP_PRIVATE` means a private copy-on-write mapping (changes are not shared and not written back). `MAP_SHARED` means changes are visible to other processes that map the same thing.
 
 ### Copy-on-write, again
 
-In module 3 you read that `fork` uses copy-on-write. Now you can say how: after `fork`, parent and child page tables point to the **same** physical pages, marked read-only. When one of them writes, the CPU raises a page fault, the kernel copies that one page, and gives the writer its own copy. Untouched pages stay shared forever. I describe the mechanism from the standard design; `fork(2)` states only that Linux uses copy-on-write pages.
+Module 3 said that `fork` uses copy-on-write. Here is how: after `fork`, parent and child page tables point to the **same** physical pages, marked read-only. When one of them writes, the CPU raises a page fault, the kernel copies that one page, and gives the writer its own copy. Untouched pages stay shared forever. I describe the mechanism from the standard design; `fork(2)` states only that Linux uses copy-on-write pages.
 
 ### Approaches and trade-offs
 
@@ -117,7 +117,7 @@ RAM is not just "program memory". The kernel uses it for several things. `free` 
 
 ### The page cache
 
-Reading a file from disk is slow compared with RAM. So when you read a file, the kernel keeps a copy of its pages in RAM: the **page cache**. The next read of the same data comes from RAM. Writes go into the cache first, and the changed pages are marked **dirty**; the kernel writes them to disk a little later (`admin-guide/mm/concepts`: file data read or written goes into the cache, and written pages are marked dirty).
+Reading a file from disk is slow compared with RAM. So when a file is read, the kernel keeps a copy of its pages in RAM: the **page cache**. The next read of the same data comes from RAM. Writes go into the cache first, and the changed pages are marked **dirty**; the kernel writes them to disk a little later (`admin-guide/mm/concepts`: file data read or written goes into the cache, and written pages are marked dirty).
 
 This is why a machine that has been running for a while always looks "full": the kernel uses idle RAM as cache. That is good, not bad, because the cache is **reclaimable**: if a program needs memory, the kernel drops cache pages first. Hence:
 
@@ -167,9 +167,9 @@ In mode 0, a request is refused only if it is clearly impossible. Lab 4 shows th
 
 **OOM** means out of memory. When the kernel cannot free enough pages by reclaim, the **OOM killer** chooses a process and kills it with `SIGKILL`, so that its memory is freed. The kernel docs say it "selects a task to sacrifice for the sake of the overall system health".
 
-**Which process?** Each process has an **oom score**: a number computed from its memory use. `proc_pid_oom_score(5)` says a higher score makes a process more likely to be chosen. You can read it in `/proc/<pid>/oom_score`. You can bias the choice with `/proc/<pid>/oom_score_adj`, which runs from -1000 to +1000. The man page says -1000 is equivalent to disabling OOM-killing for that task entirely. The sshd daemon on my VM had -1000 (Lab 7), so the kernel will never pick it, and you can still log in when everything else is dying.
+**Which process?** Each process has an **oom score**: a number computed from its memory use. `proc_pid_oom_score(5)` says a higher score makes a process more likely to be chosen. It is readable in `/proc/<pid>/oom_score`. The choice can be biased with `/proc/<pid>/oom_score_adj`, which runs from -1000 to +1000. The man page says -1000 is equivalent to disabling OOM-killing for that task entirely. The sshd daemon on my VM had -1000 (Lab 7), so the kernel will never pick it, and login still works when everything else is dying.
 
-**What do you see afterwards?**
+**What is left afterwards?**
 
 - The victim dies of `SIGKILL`: exit status 137 (128 + 9, module 3). Docker and Kubernetes report this as exit code 137, and Kubernetes shows `OOMKilled` (I did not verify the Kubernetes wording in this course).
 - The kernel log (`dmesg`) has a line `Out of memory: Killed process ...` with sizes.
@@ -432,7 +432,7 @@ exit=1
 **How to read it.**
 
 - Mode 0 (heuristic). A 600 MiB mapping, well within RAM, was accepted. 1500 MiB (more than RAM plus swap) was **refused** with `ENOMEM` ("Cannot allocate memory"), and so was 8 GiB. That matches "obvious overcommits of address space are refused".
-- Note what the experiment does **not** show: how much you can map before the refusal. I tried only three sizes. My claim that the rule compares one request with RAM plus swap is my reading of the docs' wording ("obvious"), not something I measured.
+- Note what the experiment does **not** show: how much can be mapped before the refusal. I tried only three sizes. My claim that the rule compares one request with RAM plus swap is my reading of the docs' wording ("obvious"), not something I measured.
 - Refusal happens at `mmap` time, with a clean error. An OOM kill (Lab 7) happens later, with no warning to the program.
 
 ### Lab 5: The page cache
@@ -523,7 +523,7 @@ bash -c 'echo 500 > /proc/self/oom_score_adj; exec ./memlab 900 900 0'; echo "ex
 sudo dmesg | grep -E "Out of memory|oom-kill:" | cut -c1-260
 ```
 
-The `echo 500 > /proc/self/oom_score_adj` line makes the hog a likelier victim, so that the kernel kills it and not something important. Raising your own score does not need root.
+The `echo 500 > /proc/self/oom_score_adj` line makes the hog a likelier victim, so that the kernel kills it and not something important. Raising a process's own score does not need root.
 
 **[RAN]**
 
@@ -641,11 +641,11 @@ I did not test the `process_vm_readv` row in this module; it is from the code ma
 
 **Do this:**
 
-1. Build `memlab` (above). Predict **before running**: if you map 1 GiB and touch 100 MiB, what will `VmSize`, `VmRSS` and the increase in `minor_faults` be? (Page size: `getconf PAGESIZE`.)
-2. Run it. Was your prediction right?
-3. Pick a mapping size that is larger than your machine's RAM plus swap. Predict what happens, run it, and say which message you get and why.
+1. Build `memlab` (above). Predict **before running**: if the program maps 1 GiB and touch 100 MiB, what will `VmSize`, `VmRSS` and the increase in `minor_faults` be? (Page size: `getconf PAGESIZE`.)
+2. Run it. Was the prediction right?
+3. Pick a mapping size that is larger than the machine's RAM plus swap. Predict what happens, run it, and say which message appears and why.
 4. In minibox, run `memlab` with `--mem 30M`, touching 10 MiB, then touching 60 MiB. Predict both results, including the exit code, and the line in `dmesg`.
-5. Explain in your own words why these two runs differ although `memlab` asked for the same mapping both times.
+5. Explain in plain words why these two runs differ although `memlab` asked for the same mapping both times.
 
 *Do 3 and 4 in the VM.*
 
@@ -653,7 +653,7 @@ I did not test the `process_vm_readv` row in this module; it is from the code ma
 <summary>Solution (try first)</summary>
 
 1. 1 GiB mapped, 100 MiB touched: `VmSize` about 1026 MiB (the mapping plus about 2 MiB for the program itself, as in Lab 2), `VmRSS` about 101 MiB, and about 100 × 1024 / 4 = **25,600 more minor faults**. Lab 2's measured version for 256 MiB gave exactly 65,536 extra faults, which is 256 × 1024 / 4.
-2. If your numbers differ by a small amount (tens of faults), that is the program's own start-up work (the baseline is about 80 faults). A difference of thousands means your prediction was wrong.
+2. If the numbers differ by a small amount (tens of faults), that is the program's own start-up work (the baseline is about 80 faults). A difference of thousands means the prediction was wrong.
 3. `mmap: Cannot allocate memory`, exit status 1. Reason: overcommit mode 0 refuses obviously impossible requests (Lab 4). On a machine with `vm.overcommit_memory=1`, this request would succeed, and the kill would come only on touching. (I did not test mode 1.)
 4. With a 30M limit: touching 10 MiB works (peak about 10-11 MiB). Touching 60 MiB: killed, `minibox` prints that the kernel OOM-killed 1 process, exit code 137, and `dmesg` shows `Memory cgroup out of memory: Killed process ...`. I ran this for 50M with 20 and 200 MiB (Lab 8), not for 30M, so the numbers here are a prediction from Lab 8, not a measurement.
 5. Mapping (`mmap`) costs no RAM. RAM is charged to the cgroup page by page when the pages are touched, so only the touched amount counts against `memory.max`. With 10 MiB touched, usage stays below the limit. With 60 MiB, usage hits the limit and the OOM killer runs inside the cgroup.

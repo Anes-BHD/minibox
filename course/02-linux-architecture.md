@@ -2,25 +2,25 @@
 
 *About 90 minutes with the labs. Needs: the Ubuntu 24.04 VM. Builds on [module 1](01-what-a-kernel-is.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - tell the story of a boot, from power button to a login prompt, naming each step
 - say what the bootloader, the kernel image, the initramfs and PID 1 each do
 - follow one system call from the `syscall` instruction to the kernel function that handles it
 - name the main parts of the kernel (the subsystems) and say what each one owns
-- find evidence of each step on your own machine
+- find evidence of each step on a real machine
 
-**Labels (same as module 1).** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, and pasted the output. Your numbers will differ. Every lab here is **Safe** (read-only). A few need `sudo` only because the kernel hides some information from normal users. Those say **Needs sudo (read-only)**.
+**Labels (same as module 1).** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64, and pasted the output. Numbers will differ. Every lab here is **Safe** (read-only). A few need `sudo` only because the kernel hides some information from normal users. Those say **Needs sudo (read-only)**.
 
 ---
 
 ## 1. The problem
 
-When you press the power button, the CPU wakes up with nothing. No kernel, no files, no memory manager, not even a disk driver. The kernel lives on a disk, but reading a disk needs a driver, and the driver is part of the kernel.
+When the power button is pressed, the CPU wakes up with nothing. No kernel, no files, no memory manager, not even a disk driver. The kernel lives on a disk, but reading a disk needs a driver, and the driver is part of the kernel.
 
 Something has to break this loop. It does so in stages, where each stage is small and dumb and only knows how to load the next, bigger stage. That is the **boot**.
 
-The second problem is about size. The kernel is millions of lines of code. If it were a single tangled lump, nobody could change it safely. So it is split into parts, called **subsystems**, with clear jobs. You need a map of those parts before the rest of the course, because every later module is about one of them.
+The second problem is about size. The kernel is millions of lines of code. If it were a single tangled lump, nobody could change it safely. So it is split into parts, called **subsystems**, with clear jobs. A map of those parts comes first, because every later module is about one of them.
 
 ---
 
@@ -46,13 +46,13 @@ Two files matter:
 - The **kernel image** (on Ubuntu, `vmlinuz-<release>`) is the kernel itself, compressed into one file. This is the "kernel image" from module 1.
 - The **initramfs** (`initrd.img-<release>`) is a small archive that the bootloader loads next to the kernel. Its name means "initial RAM filesystem".
 
-Why an initramfs? The kernel image includes only what every machine needs. Drivers for your specific disk may be **modules** (module 1), kept as files on that disk. But to read the disk, the kernel needs the driver. The initramfs breaks the loop: it is loaded into memory by the bootloader, and it carries the modules and the small tools needed to reach the real disk. The kernel docs describe the idea this way: the bootloader loads a RAM disk that the kernel can use as a first root, so startup can happen in two phases (the `initrd` page at docs.kernel.org).
+Why an initramfs? The kernel image includes only what every machine needs. Drivers for a specific disk may be **modules** (module 1), kept as files on that disk. But to read the disk, the kernel needs the driver. The initramfs breaks the loop: it is loaded into memory by the bootloader, and it carries the modules and the small tools needed to reach the real disk. The kernel docs describe the idea this way: the bootloader loads a RAM disk that the kernel can use as a first root, so startup can happen in two phases (the `initrd` page at docs.kernel.org).
 
 A **root filesystem** is the tree of files that starts at `/`. The kernel needs one to find any program to run. After the initramfs has done its job, the kernel switches to the real one on disk.
 
 **PID 1** is the first program the kernel starts in user space. The kernel starts exactly one program itself, then everything else descends from it. On Ubuntu, PID 1 is **systemd**. Its job is to start and watch all the services (module 11). If PID 1 ever exits, the kernel panics, because the machine would have no one left to run things. I know that behaviour from general kernel knowledge; I did not test it, because a kernel panic ends the VM.
 
-One more actor, from the start of boot: an **EFI stub** is code added to the front of the kernel image so that UEFI firmware can run the kernel directly, as if it were an EFI program. The kernel docs describe it (`admin-guide/efi-stub`). Most distributions still use GRUB first. I did not check which path your VM uses, so do not assume.
+One more actor, from the start of boot: an **EFI stub** is code added to the front of the kernel image so that UEFI firmware can run the kernel directly, as if it were an EFI program. The kernel docs describe it (`admin-guide/efi-stub`). Most distributions still use GRUB first. I did not check which path the VM uses, so no assumption is made.
 
 ### The story in one diagram
 
@@ -60,7 +60,7 @@ One more actor, from the start of boot: an **EFI stub** is code added to the fro
 
 ### Approaches and trade-offs in booting
 
-- **Everything built into the kernel versus an initramfs.** You could build every driver you will ever need into the kernel image (`y` in module 1). Then you would need no initramfs. But the image grows huge and carries drivers most machines never use. A distribution must work on a million different machines, so it ships a generic kernel and an initramfs. A custom embedded device, where the hardware is known, often builds everything in and skips the initramfs. (This is the general practice; I did not survey real devices.)
+- **Everything built into the kernel versus an initramfs.** Every driver a machine could need can be built into the kernel image (`y` in module 1), and then no initramfs is needed. But the image grows huge and carries drivers most machines never use. A distribution must work on a million different machines, so it ships a generic kernel and an initramfs. A custom embedded device, where the hardware is known, often builds everything in and skips the initramfs. (This is the general practice; I did not survey real devices.)
 - **BIOS versus UEFI.** UEFI can read files from a partition and can verify signatures (Secure Boot). BIOS loads a tiny block from the first sector of the disk and has to chain from there. I did not cover Secure Boot in the labs.
 - **systemd versus older init systems.** Module 11 covers this.
 
@@ -68,7 +68,7 @@ One more actor, from the start of boot: an **EFI stub** is code added to the fro
 
 ## 3. Inside the kernel: how a system call is dispatched
 
-In module 1 you saw that a program asks the kernel for something by running the `syscall` instruction, with the **syscall number** in the `rax` register. Now follow what happens on the kernel side.
+Module 1 showed that a program asks the kernel for something by running the `syscall` instruction, with the **syscall number** in the `rax` register. Now for what happens on the kernel side.
 
 1. The CPU switches to ring 0 and jumps to a fixed address the kernel set up at boot. On x86-64, the kernel code at that address is called `entry_SYSCALL_64`. It saves the program's registers.
 2. It calls a C function, `do_syscall_64`, with the saved registers.
@@ -76,19 +76,19 @@ In module 1 you saw that a program asks the kernel for something by running the 
 4. The handler, named `__x64_sys_write`, does the work.
 5. The result goes back into `rax`, the registers are restored, and the CPU returns to ring 3.
 
-In Lab 3 you will see that all four names exist in a running kernel. I got the order of the steps from the standard design of the x86-64 entry path, reading the names; I did not open the kernel source in this course, so treat the order as the standard explanation, not as something I traced.
+Lab 3 shows that all four names exist in a running kernel. I got the order of the steps from the standard design of the x86-64 entry path, reading the names; I did not open the kernel source in this course, so treat the order as the standard explanation, not as something I traced.
 
 A **function pointer** is a variable that holds the address of a function, so a program can pick which function to call at run time. A table of them is a fast way to turn "number 1" into "call the write code".
 
 ### Not every call needs the door: the vDSO
 
-Crossing into ring 0 and back costs time. For calls that programs make very often and that only need to read information, such as "what time is it?", the kernel offers a shortcut. It maps a tiny shared library into every process, called the **vDSO** ("virtual dynamic shared object"). The C library calls the function inside it, and no mode switch happens. The man page `vdso(7)` says the vDSO exists because some system calls are used so often that their cost can dominate performance, and that the C library uses it for you.
+Crossing into ring 0 and back costs time. For calls that programs make very often and that only need to read information, such as "what time is it?", the kernel offers a shortcut. It maps a tiny shared library into every process, called the **vDSO** ("virtual dynamic shared object"). The C library calls the function inside it, and no mode switch happens. The man page `vdso(7)` says the vDSO exists because some system calls are used so often that their cost can dominate performance, and that the C library uses it on behalf of programs.
 
-You can see the mapping in every process (Lab 4). **Honest result from my machines:** I wrote a program that calls `clock_gettime` 1000 times and counted the calls with `strace`. All 1000 showed up as real syscalls, on the VM and on my host. If the vDSO had served them, `strace` would not have seen them. I do not know why. Possible causes are the clock source of the machine or the tracer itself, but I did not test those. So I cannot show you the shortcut working. I can only show you that it is mapped.
+The mapping is visible in every process (Lab 4). **Honest result from my machines:** I wrote a program that calls `clock_gettime` 1000 times and counted the calls with `strace`. All 1000 showed up as real syscalls, on the VM and on my host. If the vDSO had served them, `strace` would not have seen them. I do not know why. Possible causes are the clock source of the machine or the tracer itself, but I did not test those. So I cannot show the shortcut working. I can only show that it is mapped.
 
 ### Why the numbers differ between lists
 
-Lab 3 compares two lists: the syscall names in the system header file, and the syscall handlers in the running kernel. They do not match. The kernel has more handlers than the header has names, and some names exist in only one of them. A look at the names suggests that many extras are older 32-bit variants (names ending in `_time32` or `16`). I did not check what each one is. This is a reminder that "how many syscalls does Linux have?" has no single answer. It depends on the architecture, the kernel version and what you count (`syscalls(2)`).
+Lab 3 compares two lists: the syscall names in the system header file, and the syscall handlers in the running kernel. They do not match. The kernel has more handlers than the header has names, and some names exist in only one of them. A look at the names suggests that many extras are older 32-bit variants (names ending in `_time32` or `16`). I did not check what each one is. This is a reminder that "how many syscalls does Linux have?" has no single answer. It depends on the architecture, the kernel version and what is counted (`syscalls(2)`).
 
 ---
 
@@ -111,11 +111,11 @@ A **subsystem** is a part of the kernel with one clear job and its own internal 
 
 The official map is the "subsystem APIs" page of the kernel documentation, which groups its documents into core subsystems, human interfaces, networking, storage and others. It lists, among others, memory management, the scheduler, locking, networking, filesystems, block, SCSI and NVMe.
 
-**Linux Security Modules (LSMs)** are a framework that lets security code (AppArmor, for example) hook into the kernel and say yes or no to actions. The kernel docs describe the framework as general support for security modules, and say it can approximate stacking of several modules. Lab 5 shows which ones your VM has active.
+**Linux Security Modules (LSMs)** are a framework that lets security code (AppArmor, for example) hook into the kernel and say yes or no to actions. The kernel docs describe the framework as general support for security modules, and say it can approximate stacking of several modules. Lab 5 shows which ones are active on the VM.
 
-### The kernel talks to you through three windows
+### The kernel talks to users through three windows
 
-You will constantly see three special places in the filesystem. None of them is stored on disk. The kernel generates what you read.
+Three special places in the filesystem come up constantly. None of them is stored on disk. The kernel generates what is read.
 
 - **`/proc`**: information about processes and the kernel itself (`/proc/cpuinfo`, `/proc/meminfo`, `/proc/<pid>/`).
 - **`/sys`**: a structured view of devices, drivers and kernel settings (module 6).
@@ -131,7 +131,7 @@ A program reading these files makes ordinary `open` and `read` system calls. The
 
 ### Approaches and trade-offs in the architecture
 
-- **A stable user interface, an unstable inside.** Linux keeps its system calls stable, so old programs keep working, but changes the internals freely. I know this principle from general kernel practice; I did not find a single primary source to cite in this module, so treat it as background. The consequence for you: a container that only uses syscalls works across kernel versions, while a kernel module often breaks and must be rebuilt.
+- **A stable user interface, an unstable inside.** Linux keeps its system calls stable, so old programs keep working, but changes the internals freely. I know this principle from general kernel practice; I did not find a single primary source to cite in this module, so treat it as background. The consequence: a container that only uses syscalls works across kernel versions, while a kernel module often breaks and must be rebuilt.
 - **Layers cost speed, but give flexibility.** The VFS adds one indirection, and in return one `read` call works on ext4, a network share or `/proc`.
 
 ---
@@ -172,7 +172,7 @@ and, from `ls -l /boot` (columns trimmed to size and name):
 - The kernel docs list the command-line parameters in an alphabetical reference (`admin-guide/kernel-parameters`). That page has `init=` ("run specified binary instead of /sbin/init as init process") and `root=` entries. I did not confirm the meaning of `quiet` from the page text.
 - `/sys/firmware/efi` exists only when the machine booted through UEFI, so the VM uses UEFI.
 - The kernel image is about 15 MB, the initramfs about 30 MB. The kernel is smaller than the archive that helps it start.
-- `System.map` is a list of kernel symbol addresses for the debugger. `config-...` is the build configuration you saw in module 1.
+- `System.map` is a list of kernel symbol addresses for the debugger. `config-...` is the build configuration from module 1.
 
 ### Lab 2: Inside the initramfs
 
@@ -261,7 +261,7 @@ ffffffff84afe990 T __x64_sys_write
 373
 ```
 
-**How to read it.** `/proc/kallsyms` lists kernel symbols (module 1). The letter after the address says the type: `T` is code, `D` is data. All the pieces of section 3 exist by name: the entry point, `do_syscall_64`, the table (data, since it is an array) and the `write` handler. All addresses begin with `ffff...`, the kernel half of the address space from module 1. Your addresses will differ, as the kernel randomizes its location on each boot. I know that is standard (it is called KASLR) but I did not demonstrate it.
+**How to read it.** `/proc/kallsyms` lists kernel symbols (module 1). The letter after the address says the type: `T` is code, `D` is data. All the pieces of section 3 exist by name: the entry point, `do_syscall_64`, the table (data, since it is an array) and the `write` handler. All addresses begin with `ffff...`, the kernel half of the address space from module 1. Addresses differ between machines, as the kernel randomizes its location on each boot. I know that is standard (it is called KASLR) but I did not demonstrate it.
 
 The two counts: 441 handlers named `__x64_sys_...` in the kernel, but only 373 names in the header. A comparison of the two lists on this VM gave 83 names only in the kernel and 15 only in the header. I did not investigate individual names.
 
@@ -282,7 +282,7 @@ grep -E "vdso|vvar" /proc/self/maps | awk '{print $1, $6}'
 
 **How to read it.** These are two small regions that the kernel placed into the process's memory before it started. `[vdso]` is the shared library from section 3. `[vvar]` is a read-only area where the kernel publishes data, such as the time, for the vDSO code to read. My `man 7 vdso` explains the vDSO; the `[vvar]` purpose is my reading of the layout, which I did not verify further.
 
-### Lab 5: The subsystems you can see
+### Lab 5: The subsystems that are visible
 
 *Safe.*
 
@@ -317,7 +317,7 @@ block bus class dev devices firmware fs hypervisor kernel module power
 - `/proc/devices` lists the device drivers registered for **character devices** (devices that deliver a stream of bytes; module 6).
 - `/proc/meminfo` is the memory manager reporting. The kernel reports in kilobytes; about 4 GB total here (module 4).
 - `/sys` has top-level folders such as `block`, `class`, `devices`, `fs`, `kernel`, `module`. These are views of the block layer, device model and modules.
-- PID 1 is `/usr/lib/systemd/systemd --system`, with parent PID 0. PID 0 is not a normal process you can list. It stands for "started by the kernel itself". That is my reading, and I did not find it in a man page.
+- PID 1 is `/usr/lib/systemd/systemd --system`, with parent PID 0. PID 0 is not a normal process that can be listed. It stands for "started by the kernel itself". That is my reading, and I did not find it in a man page.
 
 ### Lab 6: How long did the boot take?
 
@@ -344,7 +344,7 @@ graphical.target @6.228s
 **How to read it.**
 
 - `systemd-analyze` splits the boot at the moment the kernel hands over to PID 1: 1.8 seconds in the kernel, 6.7 seconds in user space. Total 8.5 seconds.
-- `critical-chain` shows the chain of units that decided how long the boot took. The `@` time is when a unit became active, and `+` is how long it took. Here the last link was `snapd.seeded.service`, which took 886 ms. You will meet **units** and **targets** in module 11.
+- `critical-chain` shows the chain of units that decided how long the boot took. The `@` time is when a unit became active, and `+` is how long it took. Here the last link was `snapd.seeded.service`, which took 886 ms. Module 11 covers **units** and **targets**.
 - `systemd-analyze blame` on this VM also listed a 40 s `apt-daily.service` entry. Since the boot finished in 8.5 s, that entry was not on the path to the end of boot. I did not investigate why it is so long. The lesson is that blame shows the time spent per unit, not the time added to boot.
 
 ---
@@ -404,7 +404,7 @@ This is the kernel's side of the table above: each line is one syscall crossing 
 
 *Answer:* The CPU jumps to the kernel's entry point (`entry_SYSCALL_64`), which saves the registers and calls `do_syscall_64`. That function uses the number in `rax` as a position in the system call table, an array of function pointers. Slot 1 points to the `write` handler (`__x64_sys_write`). The handler's result is put in `rax` and the CPU returns to ring 3. (The step order is the standard explanation; I verified that all four names exist in a running kernel, not the order.)
 
-**5. Name four kernel subsystems and what each one owns. Which window into the kernel would you read to inspect each?**
+**5. Name four kernel subsystems and what each one owns. Which window into the kernel shows each?**
 
 *Answer:* Any four of: scheduler (the CPU; `/proc/<pid>/`), memory management (RAM; `/proc/meminfo`), VFS and filesystems (files; `/proc/filesystems`), network stack (`/proc/net`), device drivers (`/proc/devices`, `/sys`), security modules (`/sys/kernel/security/lsm`).
 
@@ -412,7 +412,7 @@ This is the kernel's side of the table above: each line is one syscall crossing 
 
 ## 8. Practical exercise
 
-**Goal:** build a timeline of your own machine's boot, from real data.
+**Goal:** build a timeline of a machine's boot, from real data.
 
 **Do this** (**Needs sudo (read-only)**):
 
@@ -452,7 +452,7 @@ Startup finished in 1.815s (kernel) + 6.694s (userspace) = 8.510s
 
 **Answer to 5.** The initial read-only mount lets the system check the filesystem for damage and replay its journal before anything writes to it. That is general practice for ext4; my sources here do not state it, and I did not test it. The `ro` itself is on the command line, which I did show.
 
-**Note:** the 1.815 s "kernel" figure from `systemd-analyze` does not equal any of the single timestamps above. I did not work out how `systemd-analyze` places the boundary, so do not expect your numbers to line up exactly.
+**Note:** the 1.815 s "kernel" figure from `systemd-analyze` does not equal any of the single timestamps above. I did not work out how `systemd-analyze` places the boundary, so the numbers do not line up exactly.
 
 </details>
 

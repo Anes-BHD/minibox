@@ -2,7 +2,7 @@
 
 *About 130 minutes with the labs. Needs: the Ubuntu 24.04 VM, and `tcpdump`, `nftables`, `conntrack`, `netcat-openbsd` and `curl` (`sudo apt-get install -y tcpdump nftables conntrack netcat-openbsd curl`). Builds on modules [1](01-what-a-kernel-is.md) to [6](06-devices-drivers-interrupts.md).*
 
-**By the end you can:**
+**Learning goals:**
 
 - explain the layers of networking, and what an IP address, a MAC address, a port, a route and a socket each are
 - explain TCP versus UDP, and read a three-way handshake in a packet capture
@@ -12,9 +12,9 @@
 - explain forwarding, NAT and connection tracking, and why a container needs NAT to reach the internet
 - tell the difference between a port that is closed, one that is dropped by a firewall, and one that is rejected
 
-**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64. Labs 1 to 7 and 10 used the throwaway VM, Labs 8 and 9 the minibox VM. The VM's own address (`10.97.0.16`) and the router's (`10.97.0.1`) are specific to my setup; yours will differ. The lab commands all use their own namespace, ports, addresses and a private firewall table, so they cannot touch your real network settings; I checked the clean-up at the end of Lab 7.
+**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64. Labs 1 to 7 and 10 used the throwaway VM, Labs 8 and 9 the minibox VM. The VM's own address (`10.97.0.16`) and the router's (`10.97.0.1`) are specific to my setup; other setups will differ. The lab commands all use their own namespace, ports, addresses and a private firewall table, so they cannot touch the real network settings; I checked the clean-up at the end of Lab 7.
 
-**Safety labels.** Labs 1 to 4 and 6 are **Safe**. Lab 3 and 5 use `sudo` (packet capture; a firewall table). Lab 5 and Lab 7 **change the firewall and forwarding settings temporarily**. Do these in the VM only, never on a machine you are connected to remotely, because a mistake in forwarding or firewall rules can cut you off. Both labs show how to undo every change.
+**Safety labels.** Labs 1 to 4 and 6 are **Safe**. Lab 3 and 5 use `sudo` (packet capture; a firewall table). Lab 5 and Lab 7 **change the firewall and forwarding settings temporarily**. Do these in the VM only, never on a machine reached over a remote connection, because a mistake in forwarding or firewall rules can cut the connection. Both labs show how to undo every change.
 
 ---
 
@@ -22,7 +22,7 @@
 
 Two programs on different machines want to exchange data. Between them are cables, radio, switches and routers owned by many people. Problems:
 
-1. **Addressing.** How do you name a machine, and a program on it?
+1. **Addressing.** How is a machine named, and a program on it?
 2. **Finding a path.** How does a message cross many networks to reach its destination?
 3. **Reliability.** Networks lose, duplicate and reorder messages. A program wants a clean stream of bytes.
 4. **Sharing.** One network card must serve fifty programs at once.
@@ -34,7 +34,7 @@ The answer is a stack of layers, each solving one problem and hiding it from the
 
 ## 2. Layers and addresses
 
-### The layers (the four you need)
+### The layers (the four that matter)
 
 | Layer | Job | Names and examples |
 |---|---|---|
@@ -43,7 +43,7 @@ The answer is a stack of layers, each solving one problem and hiding it from the
 | **Transport** | deliver data between **programs**; optionally reliably | **TCP**, **UDP**; **ports** |
 | **Application** | what the programs say | HTTP, DNS, SSH |
 
-Each layer wraps the data from the layer above with its own header, like envelopes in envelopes. A **frame** contains a **packet** which contains a **segment** (TCP) or **datagram** (UDP), which contains your data. (This four-layer description is general knowledge; the standard teaching model.)
+Each layer wraps the data from the layer above with its own header, like envelopes in envelopes. A **frame** contains a **packet** which contains a **segment** (TCP) or **datagram** (UDP), which contains the data. (This four-layer description is general knowledge; the standard teaching model.)
 
 ### MAC addresses
 
@@ -86,7 +86,7 @@ An IP address finds a machine. A **port** (a number from 0 to 65535) finds a pro
 
 ### UDP
 
-`udp(7)`: "a connectionless, unreliable datagram packet service". You send a datagram, and it may arrive, not arrive, arrive twice or out of order. In return it is simple and fast, with no setup. Used for DNS queries and streaming where speed matters more than perfect delivery.
+`udp(7)`: "a connectionless, unreliable datagram packet service". A sender sends a datagram, and it may arrive, not arrive, arrive twice or out of order. In return it is simple and fast, with no setup. Used for DNS queries and streaming where speed matters more than perfect delivery.
 
 ### TCP
 
@@ -109,7 +109,7 @@ A **socket** is the program's handle for a network connection. `socket(7)` calls
 | **Server** | `socket` → `bind` (attach to a port) → `listen` (start accepting) → `accept` (get one connection) → `read`/`write` |
 | **Client** | `socket` → `connect` → `write`/`read` |
 
-A socket is a file descriptor, like a file (module 5): you `read`, `write` and `close` it. Lab 4 shows the client calls for `curl`.
+A socket is a file descriptor, like a file (module 5): a program can `read`, `write` and `close` it. Lab 4 shows the client calls for `curl`.
 
 ---
 
@@ -155,7 +155,7 @@ A rule has a **chain** (a list of rules attached to a hook), a **match** (for ex
 
 Module 8 will cover all namespaces. The network one is easy to understand now. A **network namespace** (`network_namespaces(7)`) is a separate copy of the network stack: its own interfaces, IPv4/IPv6 stacks, routing tables, firewall rules, `/proc/net`, and **port numbers**. Two namespaces can both listen on port 80. A new namespace starts with only a loopback interface, which is down. (The man page does not say what a new namespace starts with; I saw it in Lab 8, where the container without `--net` had only `lo`.)
 
-To connect a namespace to the world you need a cable. A **veth pair** (`veth(4)`) is a virtual cable with two ends: packets sent into one end are "immediately received on the other device". You can put one end in the namespace and leave the other on the host. A **bridge** is a virtual switch: it joins several interfaces into one local network, so many containers' host ends can plug into one bridge (like `minibox0`).
+Connecting a namespace to the world takes a cable. A **veth pair** (`veth(4)`) is a virtual cable with two ends: packets sent into one end are "immediately received on the other device". One end can go in the namespace while the other stays on the host. A **bridge** is a virtual switch: it joins several interfaces into one local network, so many containers' host ends can plug into one bridge (like `minibox0`).
 
 The recipe for container networking, then: **namespace + veth pair + addresses and a default route inside + forwarding + NAT**. Lab 7 builds it by hand in six commands, and Lab 8 shows minibox doing it.
 
@@ -171,9 +171,9 @@ The recipe for container networking, then: **namespace + veth pair + addresses a
 
 ## 6. Diagrams
 
-### Layers wrapped around your data
+### Layers wrapped around the data
 
-![Diagram: an Ethernet frame: Ethernet header, IP header, TCP header, your data, trailer, grouped by layer.](images/d7_5.png)
+![Diagram: an Ethernet frame: Ethernet header, IP header, TCP header, data, trailer, grouped by layer.](images/d7_5.png)
 
 ### The TCP handshake and a request (from Lab 3)
 
@@ -365,7 +365,7 @@ table inet lab {
 - **No listener:** the kernel answers the SYN with a reset: `Connection refused`, in **6 ms**.
 - **Firewall `drop`:** the SYN is silently discarded. `nc` waits its full 3-second limit (`-w 3`) and reports `timed out`. Without the `-w`, a real program waits much longer. (The default limits depend on the program and on kernel settings; I did not measure them.)
 - **Firewall `reject with tcp reset`:** the same quick `Connection refused` as with no listener, in 3 ms.
-- **What this tells you in practice:** "refused" means the packet reached a machine that said no (closed port, or a reject rule). "Timed out" means the packet vanished: a drop rule, a wrong route, a machine that is down. This is the first question to ask in network debugging (module 13).
+- **What this means in practice:** "refused" means the packet reached a machine that said no (closed port, or a reject rule). "Timed out" means the packet vanished: a drop rule, a wrong route, a machine that is down. This is the first question to ask in network debugging (module 13).
 - The final `nft list ruleset` shows the rule with its counter: `packets 1 bytes 60`: the rule saw one packet (the SYN), 60 bytes. The chain is `type filter hook input` with `policy accept`: anything that does not match a rule is allowed.
 - The table was deleted: `nft list tables` is empty afterwards (see Lab 7's last line).
 
@@ -580,7 +580,7 @@ Commit `46feebd`. Phase 6 of the project is networking. The code is a small, rea
 | Unprivileged ping | `write_file("/proc/sys/net/ipv4/ping_group_range", "0 2147483647")` at [line 1215](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1215) | Allows ping without `CAP_NET_RAW`, in the container's own namespace only. This write happens inside `net_setup_child`, before `mask_proc` locks `/proc/sys` (module 5). |
 | Restricted sockets | the seccomp socket rules at [lines 475-489](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L477) | `socket()` is allowed for `AF_UNIX`, `AF_INET`, `AF_INET6`, and for `AF_NETLINK` only with `NETLINK_ROUTE` (I read this in the source; module 9 covers the filter). |
 
-What minibox does **not** do: it does not turn on forwarding or NAT for you. Reaching the internet from the container needs the commands of Lab 7 (steps with `ip_forward` and a masquerade rule), which the README documents as optional and manual. It also uses IPv4 only.
+What minibox does **not** do: it does not turn on forwarding or NAT. Reaching the internet from the container needs the commands of Lab 7 (steps with `ip_forward` and a masquerade rule), which the README documents as optional and manual. It also uses IPv4 only.
 
 ---
 
@@ -594,7 +594,7 @@ What minibox does **not** do: it does not turn on forwarding or NAT for you. Rea
 
 *Answer:* Client sends SYN with its starting sequence number, server replies SYN-ACK with its own number and the acknowledgment (client's number plus one), client sends ACK. In Lab 3: packets 1 to 3, `[S]`, `[S.]` and `[.]`. After that, data (`[P.]`) flows.
 
-**3. A client says "connection refused" in 5 ms, another says "timed out" after 2 minutes. What does each tell you?**
+**3. A client says "connection refused" in 5 ms, another says "timed out" after 2 minutes. What does each one mean?**
 
 *Answer:* "Refused": the packet reached a host that answered with a reset: nothing is listening on that port, or a firewall rule rejects it. "Timed out": no answer at all: a firewall drops the packet, the route is wrong, or the host is down. Lab 5 produced both on the same port by changing only the firewall action.
 
@@ -610,7 +610,7 @@ What minibox does **not** do: it does not turn on forwarding or NAT for you. Rea
 
 ## 10. Practical exercise
 
-**Goal:** give a namespace its own web server, reach it from the host, and understand firewalling, using what you built.
+**Goal:** give a namespace its own web server, reach it from the host, and understand firewalling, using what was built.
 
 **Do this** (in the VM):
 
@@ -627,7 +627,7 @@ I did not run this exact exercise (it is built from Labs 5 and 7, which I ran). 
 
 1. The commands are those of Lab 7, with `blue`, `vh1`/`vr1` and the `10.98.0.0/24` addresses, and no default route or NAT needed (the host and the namespace talk directly).
 2. `curl http://10.98.0.2:8080/` returns the directory listing. `curl http://127.0.0.1:8080/` on the host should fail with `Connection refused`: the server runs in `blue`'s network namespace, which has its own loopback and its own ports (`network_namespaces(7)`: port numbers are isolated). That is the same effect as Lab 8 without `--net`.
-3. A rule on the host's `input` chain only sees traffic **addressed to the host**. The server runs in another namespace, so traffic to `10.98.0.2` is not "input" on the host: it crosses the veth into `blue`. The rule would therefore not match, and curl would still work. To block it you either put the rule in the `blue` namespace's own firewall (`sudo ip netns exec blue nft ...`), where it is local `input`, or use a rule that matches this traffic on the host's `output` hook (it leaves the host towards `10.98.0.2`). With the rule in `blue`: `drop` should give a `timed out` after 3 seconds, and `reject with tcp reset` an immediate `Connection refused`, as in Lab 5. I did not test the placement of the rule, so check it.
+3. A rule on the host's `input` chain only sees traffic **addressed to the host**. The server runs in another namespace, so traffic to `10.98.0.2` is not "input" on the host: it crosses the veth into `blue`. The rule would therefore not match, and curl would still work. To block it, either put the rule in the `blue` namespace's own firewall (`sudo ip netns exec blue nft ...`), where it is local `input`, or use a rule that matches this traffic on the host's `output` hook (it leaves the host towards `10.98.0.2`). With the rule in `blue`: `drop` should give a `timed out` after 3 seconds, and `reject with tcp reset` an immediate `Connection refused`, as in Lab 5. I did not test the placement of the rule, so check it.
 4. `ss -tlnp` should list `10.98.0.2:8080`, the address the server bound to.
 5. `sudo ip netns pids blue` shows the processes still in the namespace (I did not run it); stop the server, `sudo nft delete table inet <name>`, `sudo ip netns del blue`.
 

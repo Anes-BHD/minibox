@@ -2,18 +2,18 @@
 
 *About 150 minutes with the labs. Needs: the Ubuntu 24.04 VM (a throwaway one) and everything before it: this module uses modules [2](02-linux-architecture.md) (system calls), [3](03-processes-and-scheduling.md) (processes), [4](04-memory.md) (memory), [5](05-filesystems.md) (files), [7](07-networking.md) (networking), [9](09-capabilities-seccomp-security.md) (seccomp) and [11](11-admin-systemd-logs-storage.md) (systemd and logs).*
 
-**By the end you can:**
+**Learning goals:**
 
 - follow a method instead of guessing: describe the symptom, check each resource, narrow down, change one thing, verify
 - read `uptime`, `top`, `vmstat`, `free`, `ps` and `ss`, and say what each number counts
 - tell "busy" (a program using the CPU) from "waiting" (a program stuck on a disk or a network)
 - use `strace` to see which system call fails and why, and `perf` to see which function burns the CPU
 - find the real reason a service did not start, a process was killed, or a disk is "full"
-- diagnose a program you did not write, such as a broken minibox, from its symptoms
+- diagnose a program somebody else wrote, such as a broken minibox, from its symptoms
 
-**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (the throwaway VM; Lab 9 ran in the minibox VM, on temporary copies). Numbers such as PIDs, times and addresses are different on every run: yours will not match.
+**Labels.** **[RAN]** means I ran it on Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86-64 (the throwaway VM; Lab 9 ran in the minibox VM, on temporary copies). Numbers such as PIDs, times and addresses are different on every run: other runs will not match.
 
-**Safety labels.** Lab 1 only reads (**Safe**, one command needs `sudo`). The others start a test program that I wrote, or a test service, and remove it again at the end (**Changes the system**). **`strace` slows a program down a lot and `perf` can read kernel addresses: on a production machine, attach to a process only when you must, and only for a short time.** Do not run the labs on a machine you care about; I ran them in a VM. Lab 3 writes to the disk for about 15 seconds; Lab 7 makes a program eat memory inside a 40 MB limit; Lab 4 and the exercise use a network namespace (module 8) so nothing outside it is touched.
+**Safety labels.** Lab 1 only reads (**Safe**, one command needs `sudo`). The others start a test program that I wrote, or a test service, and remove it again at the end (**Changes the system**). **`strace` slows a program down a lot and `perf` can read kernel addresses: on a production machine, attach to a process only when it is unavoidable, and only for a short time.** Do not run the labs on a machine that matters; I ran them in a VM. Lab 3 writes to the disk for about 15 seconds; Lab 7 makes a program eat memory inside a 40 MB limit; Lab 4 and the exercise use a network namespace (module 8) so nothing outside it is touched.
 
 ---
 
@@ -24,17 +24,17 @@ Something is wrong. A person says "the server is slow", "the site is down", "the
 That fails for three reasons:
 
 - A restart destroys the evidence (the stuck process, the full memory, the open connections) and often "fixes" the problem for an hour, so it returns.
-- Changing several things at once means you never learn which one mattered.
+- Changing several things at once means nobody learns which one mattered.
 - "Slow" can come from the CPU, the memory, the disk, the network, or from the program's own logic. Each needs a different fix.
 
-Troubleshooting is a skill with a method, and the tools are the easy part. Everything in this course so far is what you troubleshoot **with**: the process states of module 3, the memory numbers of module 4, the `df` and `du` of module 5, the connection states of module 7, the `journalctl` of module 11.
+Troubleshooting is a skill with a method, and the tools are the easy part. Everything in this course so far is what troubleshooting works **with**: the process states of module 3, the memory numbers of module 4, the `df` and `du` of module 5, the connection states of module 7, the `journalctl` of module 11.
 
 ---
 
 ## 2. A method, in plain words
 
-1. **Say the symptom exactly.** "Slow" is not enough. *What* is slow, *since when*, *for whom*, *compared to what*? "The `/report` page takes 12 s instead of 2 s, since 14:00" is a symptom you can work with.
-2. **Look before you touch.** Take a snapshot of the machine's state (Lab 1) **before** you restart anything. Evidence first.
+1. **Say the symptom exactly.** "Slow" is not enough. *What* is slow, *since when*, *for whom*, *compared to what*? "The `/report` page takes 12 s instead of 2 s, since 14:00" is a symptom that can be worked with.
+2. **Look before touching anything.** Take a snapshot of the machine's state (Lab 1) **before** restarting anything. Evidence first.
 3. **Check each resource.** The **USE method** (Brendan Gregg) says: "for every resource, check utilization, saturation, and errors". Those three words:
    - **Utilization**: how busy the resource is, as a share of time (a CPU at 90% busy).
    - **Saturation**: how much extra work is **waiting** because the resource is too busy (a queue of programs that want the CPU, a pile of requests for a disk).
@@ -42,7 +42,7 @@ Troubleshooting is a skill with a method, and the tools are the easy part. Every
    The **resources** are the CPUs, the memory, the storage devices and the network interfaces (the page lists more physical parts; I use these four).
 4. **Narrow down** from the whole machine to one process, then to one system call or one function.
 5. **Form one guess, test it, change one thing.** Then check that the symptom went away. If it did not, put the change back.
-6. **Write it down.** The next person (often you) needs it.
+6. **Write it down.** The next person (often the same one) needs it.
 
 ### What the tools actually read
 
@@ -63,7 +63,7 @@ Almost all the tools in this module are **readers**: they show data the kernel a
 
 ---
 
-## 3. The numbers you must read correctly
+## 3. The numbers that must be read correctly
 
 ### Load average
 
@@ -109,25 +109,25 @@ A busy program shows `us` high. A program that makes millions of system calls sh
 
 ### `ss` and TCP states
 
-`ss -tn` lists TCP connections without name lookup. States you will meet: `LISTEN` (a server waiting), `ESTAB` (a working connection), `SYN-SENT` (the client has sent the first packet and waits for an answer), `TIME-WAIT` (a closed connection lingering for a short while), `CLOSE-WAIT` (the other side closed and the program has not yet). (These descriptions are general TCP knowledge; the `ss` page lists the names only.) Module 7 showed the handshake: **if `SYN-SENT` stays for a long time, nothing answers**: a packet was dropped on the way (a firewall or a dead host), which is different from "refused", where a RST comes back at once.
+`ss -tn` lists TCP connections without name lookup. States that come up: `LISTEN` (a server waiting), `ESTAB` (a working connection), `SYN-SENT` (the client has sent the first packet and waits for an answer), `TIME-WAIT` (a closed connection lingering for a short while), `CLOSE-WAIT` (the other side closed and the program has not yet). (These descriptions are general TCP knowledge; the `ss` page lists the names only.) Module 7 showed the handshake: **if `SYN-SENT` stays for a long time, nothing answers**: a packet was dropped on the way (a firewall or a dead host), which is different from "refused", where a RST comes back at once.
 
 ---
 
 ## 4. The tools, and what each one costs
 
 - **`top`** shows machine and processes together. `top -b -n 1` prints one snapshot and exits (batch mode: output for files and other programs). It costs almost nothing.
-- **`ps`** with `-o` lets you choose columns: `ps -eo pid,ppid,stat,%cpu,%mem,rss,etime,comm --sort=-%cpu`. `%cpu` is "CPU time used divided by the time the process has been running", a **lifetime average**, so it differs from `top`'s figure for the last few seconds (Lab 2: 99.3 against 99.9).
-- **`strace`** "intercepts and records the system calls made by a process". **"A traced process runs more slowly than a non-traced one"** (`strace(1)`); in Lab 5 and the exercise you can see how much. Useful options: `-p PID` (attach to a running one), `-f` (follow child processes), `-e trace=openat` (only these calls), `-c` (a summary table of counts and times), `-T` (time spent in each call), `-o FILE` (write to a file). A failed call is printed with its **errno name** (`ENOENT`, `EACCES`...): the exact reason.
+- **`ps`** with `-o` chooses columns: `ps -eo pid,ppid,stat,%cpu,%mem,rss,etime,comm --sort=-%cpu`. `%cpu` is "CPU time used divided by the time the process has been running", a **lifetime average**, so it differs from `top`'s figure for the last few seconds (Lab 2: 99.3 against 99.9).
+- **`strace`** "intercepts and records the system calls made by a process". **"A traced process runs more slowly than a non-traced one"** (`strace(1)`); Lab 5 and the exercise show how much. Useful options: `-p PID` (attach to a running one), `-f` (follow child processes), `-e trace=openat` (only these calls), `-c` (a summary table of counts and times), `-T` (time spent in each call), `-o FILE` (write to a file). A failed call is printed with its **errno name** (`ENOENT`, `EACCES`...): the exact reason.
 - **`perf`** samples the CPUs. `perf record -F 99 -g -p PID` takes 99 samples per second of the program's code position with call stacks (`-g`), and `perf report --stdio` prints the functions that were found most often. It has much lower cost than `strace`, but it sees *where the CPU time goes*, not what a program waits for.
-- **`journalctl`** and **`dmesg`**: the logs. `journalctl -u NAME` for a service, `journalctl -k` or `dmesg` for the kernel (module 11). Always limit by time with `--since` or you read old history.
+- **`journalctl`** and **`dmesg`**: the logs. `journalctl -u NAME` for a service, `journalctl -k` or `dmesg` for the kernel (module 11). Always limit by time with `--since` or the output is old history.
 - **`lsof`** lists open files; `lsof +L1` lists open files that have been **unlinked** (deleted) ("link count less than 1", `lsof(8)`).
 - **`namei -l PATH`** shows the permissions of **every folder** on the way to a file: the fastest way to see why `Permission denied` happens (Lab 5).
 
 ### Approaches and trade-offs
 
-- **Top-down (USE) versus symptom-first.** USE checks every resource quickly and finds the busy one. Symptom-first follows the one slow thing. USE is better when you do not know where to start; symptom-first is better when you do.
+- **Top-down (USE) versus symptom-first.** USE checks every resource quickly and finds the busy one. Symptom-first follows the one slow thing. USE is better when it is not known where to start; symptom-first is better when it is.
 - **`strace` versus `perf`.** `strace` answers *what does it ask the kernel for?*: exact, but slow, and blind to a program that burns CPU without system calls (Lab 2: `strace` printed nothing). `perf` answers *where does the CPU time go?*: cheap, statistical, blind to waiting. They complement each other.
-- **Live tools versus logs.** Live tools show now; logs show what happened when you were not looking (Labs 6 and 7). A problem that comes and goes needs the logs.
+- **Live tools versus logs.** Live tools show now; logs show what happened while nobody was looking (Labs 6 and 7). A problem that comes and goes needs the logs.
 - **Restart now, or diagnose first?** Restarting restores service quickly and loses evidence. In production, many teams save a snapshot (`ps`, `ss`, `journalctl`, `dmesg` into a file) in one minute **then** restart. I did not test any incident process; this is common practice, not something I verified here.
 - **The observer effect.** Tools change what they measure: `strace` slows the program, `top` itself shows up as a process using the CPU (Lab 1, where `top` is the only running process), and a lab that fills a disk changes the disk.
 
@@ -215,7 +215,7 @@ Dec 24 18:47:23 course-lab kernel: I/O error, dev fd0, sector 0 op 0x0:(READ) fl
 - **`ps ... --sort=-%cpu`**: the top is `sshd` with 0.4%: my own SSH session. `STAT` `Ss` means "sleeping, session leader"; `Ssl` has a multi-threaded `l`; `S<s` has a high priority `<` (my reading of the suffix letters; I did not check the page text for them).
 - **`ss -s`**: 170 sockets in total, TCP 6, 2 established.
 - **`dmesg | tail`** shows **`[UFW BLOCK]`** lines: these come from **my own module 12 lab**, where `ufw` logged the packets it dropped, and they were still in the kernel's buffer. A reminder that logs keep history: always look at the timestamps.
-- **`journalctl -p err -b`** (priority `err` or worse, since this boot) shows three lines about **`I/O error, dev fd0`**: the VM has a virtual **floppy drive** (`fd0`) that does not work. I did not investigate it; it is not a problem for these labs, and a good example of an error in the log that is **not** the cause of what you are chasing. Do not fix what is not related to the symptom.
+- **`journalctl -p err -b`** (priority `err` or worse, since this boot) shows three lines about **`I/O error, dev fd0`**: the VM has a virtual **floppy drive** (`fd0`) that does not work. I did not investigate it; it is not a problem for these labs, and a good example of an error in the log that is **not** the cause of what is being chased. Do not fix what is not related to the symptom.
 
 ### Lab 2: A program burns the CPU
 
@@ -305,9 +305,9 @@ strace: Process 26534 detached
 2. **`strace -p`** attached for 3 seconds and printed **nothing but "attached" and "detached"**: `hog` makes **no system calls** while it works. That alone is information: the time is spent in the program's own loops, not in the kernel, so `strace` cannot help.
 3. **`perf`:** `slow_hash` takes **99.59%** of the samples; the call chain shows `main` above it. The kernel functions at the bottom of the list (`[k]` marks kernel code) have fractions of a percent: they are the cost of perf itself and the clock. I compiled with `-fno-omit-frame-pointer`, which keeps the chain of function calls readable for `perf`; I did not test what the chain looks like without it. **`handle_request` does not appear in the chain** although it exists and I marked it `noinline`; I did not find out why. The `0x78ce5082a1ca` line is a frame that perf could not give a name (`libc` has no symbols here).
 
-**What you would do next:** open the function perf pointed at (`slow_hash`) and ask why it runs so much: here, it repeats a loop 200 000 times for every request, by design.
+**What would come next:** open the function perf pointed at (`slow_hash`) and ask why it runs so much: here, it repeats a loop 200 000 times for every request, by design.
 
-*(A mistake of mine, first run: I started `hog` under `timeout 90`, so `$!` was the PID of `timeout`, not of `hog`. `top` and `ps` showed `timeout` asleep in `sigsuspend` and `strace` attached to the wrong process and showed `rt_sigsuspend`. The block above starts `./hog` directly. Lesson: **check that the PID you attach to is the program you mean**, with `ps -p PID`.)*
+*(A mistake of mine, first run: I started `hog` under `timeout 90`, so `$!` was the PID of `timeout`, not of `hog`. `top` and `ps` showed `timeout` asleep in `sigsuspend` and `strace` attached to the wrong process and showed `rt_sigsuspend`. The block above starts `./hog` directly. Lesson: **check that the PID being attached to is the program meant**, with `ps -p PID`.)*
 
 ### Lab 3: The CPU is idle, and the machine is slow
 
@@ -496,7 +496,7 @@ execve("/usr/bin/bash" execve("/usr/bin/ls" execve("/usr/bin/id"
 **How to read it.**
 
 1. **`Permission denied`** is a message; the **system call** is the evidence: `openat(... "/tmp/t13/a/b/file", O_RDONLY) = -1 EACCES`. (The message `cat: ...: Permission denied` appears twice because the first is the plain run, the second is the traced run.) `namei -l` then shows **which folder** blocks: `b` is `drwx------ root root`, and `file - Permission denied` is the last line. The file's own permission is not the problem: a folder on the path is (module 5).
-2. **`No such file`** (`ENOENT`): the call shows the **exact path** the program tried. A program that "cannot find its config" tells you where it looked. With `-f`, `strace` follows the child processes too (here, the `cat` that `bash -c` started).
+2. **`No such file`** (`ENOENT`): the call shows the **exact path** the program tried. A program that "cannot find its config" shows where it looked. With `-f`, `strace` follows the child processes too (here, the `cat` that `bash -c` started).
 3. **`strace -c`** prints a **table**: calls, errors, time per call. `ls /usr/bin` made 34 `openat` calls with **12 errors**, 32 `mmap`, 24 `close`. I cut the table with `head -7`, so only the top rows are shown.
 4. **`-T`** shows how long a call took: `clock_nanosleep(...) = 0 <1.000266>`, one second in the call, as `sleep 1` should.
 5. **`-f -o FILE -e trace=execve`** logs only the program launches: `bash`, then `ls`, then `id`. **A short way to see "what did this script run?"**: the answer to "what is this installer doing to my machine?".
@@ -629,7 +629,7 @@ Dec 24 19:11:28 course-lab kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask
 
 - **Growth:** the program takes 4 MB every second, and both the process's `rss` (the memory it really holds in RAM, module 4) and the **cgroup's `memory.current`** grow: 12, 20, 28, 36 MB. The limit is 40 MB (`MemoryMax=40M`, module 11).
 - **The end:** `state: failed result=oom-kill`. `journalctl -u leak` shows three lines: "A process of this unit has been killed by the OOM killer", `status=9/KILL` (signal 9, `SIGKILL`, cannot be caught: `signal(7)`), and `Failed with result 'oom-kill'`. The program's last output was `allocated 36 MB`.
-- **The kernel log tells you more:** `leak invoked oom-killer`, a table of processes, and the key line **`constraint=CONSTRAINT_MEMCG`** with `oom_memcg=/system.slice/leak.service`. **`MEMCG` means the limit was the cgroup's** (module 8), **not the whole machine's memory**. On a machine that is really out of memory, the constraint says something else (I did not run that case; it could freeze this 1 GB VM). The service name in the message tells you which cgroup hit its limit: the first question to ask in a container platform when a pod "disappears".
+- **The kernel log says more:** `leak invoked oom-killer`, a table of processes, and the key line **`constraint=CONSTRAINT_MEMCG`** with `oom_memcg=/system.slice/leak.service`. **`MEMCG` means the limit was the cgroup's** (module 8), **not the whole machine's memory**. On a machine that is really out of memory, the constraint says something else (I did not run that case; it could freeze this 1 GB VM). The service name in the message shows which cgroup hit its limit: the first question to ask in a container platform when a pod "disappears".
 - **Why this is a typical trap:** the application log of a killed program is **empty**. A `SIGKILL` gives it no time to write anything. The evidence is **outside** the program: in the journal and in the kernel log. Always check `dmesg`/`journalctl -k` when a process vanishes without an error.
 
 ### Lab 8: "The disk is full, but I deleted the files"
@@ -675,7 +675,7 @@ left: 0 mounts
 
 - **The paradox:** after `rm`, `df` still says **15M used (75%)** but `du` says the folder holds **0**. `df` asks the **file system** how many blocks are in use; `du` walks the **directory tree** and adds up what it finds (module 5, module 11). A deleted file that a program still has open has no name any more (so `du` cannot see it) but the kernel cannot free its data until the last user closes it (module 5: a file is data plus a link count; `lsof +L1` finds link count below 1).
 - **Who holds it:** `/proc/PID/fd` lists the process's open files, and file descriptor 3 is `/mnt/t13/app.log (deleted)`. `lsof +L1` prints the same with the owner (`python3`, PID, mode `3w` = descriptor 3 open for writing) and the size, `15728640` bytes = 15 MB.
-- **Freeing the space without killing the program:** `: > /proc/PID/fd/3` truncates the file **through the open descriptor**; `df` then shows `0` used. The program still runs and keeps writing to the (now empty) file. Restarting the program would also free the space; this is the right trick when you must not interrupt it. **Do this only when you are sure that the data is not needed.**
+- **Freeing the space without killing the program:** `: > /proc/PID/fd/3` truncates the file **through the open descriptor**; `df` then shows `0` used. The program still runs and keeps writing to the (now empty) file. Restarting the program would also free the space; this is the right trick when the program must not be interrupted. **Do this only when it is certain that the data is not needed.**
 - **Real cause in practice:** a log file that was deleted by hand (or rotated badly) while the service kept it open. The fix for the future is `logrotate` with the right signal or the `copytruncate` option, or have the program reopen its log (module 11; I did not test those options here).
 
 ### Lab 9: Break minibox on purpose, then find the cause
@@ -749,7 +749,7 @@ cgroup folders left: 0; git changes: 0; rootfs/tmp entries: 0
 - **Mutant A, a typo in a cgroup file name.** I changed one string, `memory.max` to `memory.mxx`, and compiled it (`-Werror` still passes: the compiler cannot know what the file is called). minibox **prints the cause itself**: `cgroup: cannot write '64M' to /sys/fs/cgroup/minibox/42708/memory.mxx: No such file or directory`, and exits with code 1. This message comes from `cg_write` in the source: the author made the error say **what** it tried to write, **where**, and **why it failed** (`strerror`). `strace` confirms it from outside: `openat(... "memory.mxx", O_WRONLY) = -1 ENOENT`. Same fact, from two directions. **The message is the best tool when the program has a good one.** Afterwards: 0 cgroup folders were left behind.
 - **Mutant B, a missing entry in the seccomp allowlist.** I removed `nanosleep` and `clock_nanosleep` from `allowed_syscalls` (module 9). It compiles. And now: **`sleep 1` returns in 0.027 seconds with exit code 0, and prints nothing.** No error, no kill, no log line: `matching kernel log lines: 0`. The program *thinks* it succeeded; but the sleep did not happen. This is the most dangerous kind of fault: a **silent** one.
 - **How `strace` found it:** `nanosleep({tv_sec=1, tv_nsec=0}, ...) = -1 EPERM (Operation not permitted)`, the very next lines are `exit_group(0)`: the program asked to sleep, was refused with `EPERM`, and went on as if nothing happened (the busybox `sleep` in the Alpine rootfs does not report the error, as the exit code shows). minibox's filter **answers `EPERM`** for a call that is not allowed (module 9) instead of killing the program, which is why nothing shows in the kernel log. **When a program "works but does the wrong thing", `strace -f` from the host is the first tool**: it sees through the container's isolation (module 8).
-- **What this teaches:** a security rule (seccomp) can cause a *functional* bug that looks like anything but security. Before you blame the application, ask: which system call fails, and who says no? `strace` tells you the first; the **errno** (`EPERM`, `EACCES`, `ENOENT`) tells you which layer: `ENOENT` = a path does not exist, `EACCES` = permissions, `EPERM` = a rule or a missing capability (module 9).
+- **What this teaches:** a security rule (seccomp) can cause a *functional* bug that looks like anything but security. Before blaming the application, ask: which system call fails, and who says no? `strace` answers the first; the **errno** (`EPERM`, `EACCES`, `ENOENT`) shows which layer: `ENOENT` = a path does not exist, `EACCES` = permissions, `EPERM` = a rule or a missing capability (module 9).
 
 ---
 
@@ -757,7 +757,7 @@ cgroup folders left: 0; git changes: 0; rootfs/tmp entries: 0
 
 **The complaint:** "Copying an 8 MB file with our tool `slowcopy` takes several seconds. The server's CPU is at 100%, but the app team says that the code only copies bytes."
 
-**Do this** (in the VM): save the program below as `slowcopy.c` and build it (the code is shown only so that you can build it: **pretend it is a binary someone handed you**). Run it on an 8 MB file, and find the cause with `top` or `ps`, then `strace -c`, **without reading the code**. Then fix it (with a command-line change only) and show the difference.
+**Do this** (in the VM): save the program below as `slowcopy.c` and build it (the code is shown only so that it can be built: **pretend it is a binary someone handed over**). Run it on an 8 MB file, and find the cause with `top` or `ps`, then `strace -c`, **without reading the code**. Then fix it (with a command-line change only) and show the difference.
 
 ```c
 #include <fcntl.h>
@@ -789,7 +789,7 @@ int main(int argc, char **argv)
 }
 ```
 
-**Predict first:** (a) in `top`, will the CPU time be mostly `us` or `sy`? (b) what will `strace -c` count most? (c) what do you change, and by how much will the time drop?
+**Predict first:** (a) in `top`, will the CPU time be mostly `us` or `sy`? (b) what will `strace -c` count most? (c) what changes, and by how much will the time drop?
 
 <details>
 <summary>Solution (try first)</summary>
@@ -891,7 +891,7 @@ Commit `46feebd`. minibox was written to be diagnosable: it prints what it was d
 |---|---|---|
 | An error that says what, where and why | `cg_write`, [`src/minibox.c` L239-L250](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L239): `cgroup: cannot write '%s' to %s/%s: %s` | The message of Lab 9, mutant A. It names the value, the file and the `strerror` text |
 | `die()` | [`src/minibox.c` L60-L64](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L60): `perror(what)` then `_exit(1)` | Every fatal step in the child prints the step's name plus the system's reason (`perror`), then exits with code 1: a failing `pivot_root` would print `pivot_root: <reason>`. I did not trigger that one. The comment explains `_exit`: the child must not flush buffers that it copied from the parent |
-| The exit code as a signal | `exit(2)` for a usage error at [L74](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L74); 1 for failures | Scripts and CI read the exit code: `2` means "you called me wrongly" (CI checks it), `1` a failure, as in Lab 9, mutant A |
+| The exit code as a signal | `exit(2)` for a usage error at [L74](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L74); 1 for failures | Scripts and CI read the exit code: `2` means "called wrongly" (CI checks it), `1` a failure, as in Lab 9, mutant A |
 | Reading limits and what happened | `report`, [L327-L348](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L327): `pids.peak`, `memory.peak`, `cpu.stat`, `memory.events` `oom_kill` | The same OOM evidence as Lab 7, read from the cgroup files instead of the kernel log: how many processes, how much memory, how much CPU, how many OOM kills |
 | A built-in tracer | the `--trace` option, [L1292](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L1292) (the `trace` field at [L52](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L52)) | "let the parent watch every syscall": minibox has its own small `strace` for debugging seccomp (module 9). I did not use `--trace` in this module; I used the real `strace` |
 | The allowlist that caused a silent failure | `allowed_syscalls[]`, [L371-L417](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L371); the sleep calls are at [L411](https://github.com/Anes-BHD/minibox/blob/46feebd46deaa568885840c583948967245299b7/src/minibox.c#L411) | Lab 9, mutant B: removing two strings makes `sleep` do nothing, silently |
@@ -909,15 +909,15 @@ Commit `46feebd`. minibox was written to be diagnosable: it prints what it was d
 
 *Answer:* No. The process is working in its own code, with no system calls, so there is nothing to trace (Lab 2). Use `perf record -g -p PID` and `perf report` to see which function uses the CPU.
 
-**3. A client's connection attempt hangs for a long time, then fails. Another fails instantly with "Connection refused". What does each tell you about the other machine?**
+**3. A client's connection attempt hangs for a long time, then fails. Another fails instantly with "Connection refused". What does each one say about the other machine?**
 
 *Answer:* A hang then timeout: packets are being **dropped** (firewall, dead host, wrong route); `ss` shows `SYN-SENT` and the retransmit timer (Lab 4). "Refused": the packet arrived and the machine answered with a reset because **nothing listens** on that port. Different causes, different fixes (module 7).
 
-**4. A service was running, and now it is gone. Its own log is empty. Where do you look, and what are you looking for?**
+**4. A service was running, and now it is gone. Its own log is empty. Where should the search start, and what is it looking for?**
 
 *Answer:* The journal for the unit (`journalctl -u NAME --since ...`) and the kernel log (`journalctl -k` or `dmesg`), for **`oom-kill`** / `killed by the OOM killer` and `status=9/KILL`. A `SIGKILL` gives the program no chance to log anything. The `constraint=CONSTRAINT_MEMCG` line says the limit was a cgroup's, not the machine's (Lab 7).
 
-**5. `df` says a file system is 75% full, `du` says the folder is nearly empty. Why, and how do you find and fix it?**
+**5. `df` says a file system is 75% full, `du` says the folder is nearly empty. Why, and how is it found and fixed?**
 
 *Answer:* A deleted file that a process still holds open keeps its data until the last user closes it; `du` cannot see it (no name), `df` counts the blocks. Find it with `lsof +L1` or `ls -l /proc/PID/fd | grep deleted`. Fix: restart the program, or, to keep it running, truncate through the descriptor with `: > /proc/PID/fd/N` (Lab 8).
 

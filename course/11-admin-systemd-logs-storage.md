@@ -2,10 +2,10 @@
 
 *About 150 minutes with the labs. Needs: the Ubuntu 24.04 VM (a throwaway one: these labs write unit files, edit `/etc/fstab`, create loop devices and an LVM volume group). Builds on modules [2](02-linux-architecture.md) (boot), [5](05-filesystems.md) (filesystems) and [8](08-namespaces-and-cgroups.md) (cgroups).*
 
-**By the end you can:**
+**Learning goals:**
 
 - say what `systemd` is, read a unit file, and write a small service
-- tell `start` from `enable`, and explain why you must run `daemon-reload`
+- tell `start` from `enable`, and explain why `daemon-reload` is needed
 - explain `Restart=`, and why a service can end up `failed` after several restarts
 - limit a service's memory, CPU and process count, and see that these limits are cgroup files from module 8
 - sandbox a service with a few lines, and measure the effect
@@ -24,11 +24,11 @@
 A server is a set of long-running programs: a web server, a database, `sshd`. Someone has to answer these questions:
 
 1. **Who starts them, in what order, and who restarts them when they crash?**
-2. **How do you stop one runaway program from eating all the memory or CPU?**
-3. **Where do their messages go, and how do you find the one that explains the outage?**
-4. **Where does the data live, and what do you do when the disk is full?**
+2. **How can one runaway program be stopped from eating all the memory or CPU?**
+3. **Where do their messages go, and how is the one that explains the outage found?**
+4. **Where does the data live, and what happens when the disk is full?**
 
-Linux answers the first two with **systemd**, the third with the **journal**, and the fourth with **filesystems and volumes**. All three are tools built on kernel features you already know: processes (module 3), cgroups (module 8), mounts (module 5) and block devices (module 6).
+Linux answers the first two with **systemd**, the third with the **journal**, and the fourth with **filesystems and volumes**. All three are tools built on kernel features from earlier modules: processes (module 3), cgroups (module 8), mounts (module 5) and block devices (module 6).
 
 ---
 
@@ -36,7 +36,7 @@ Linux answers the first two with **systemd**, the third with the **journal**, an
 
 ### What it is
 
-You met PID 1 in module 2: the first process the kernel starts, whose job is to bring up everything else. On Ubuntu, PID 1 is **systemd**. `systemd(1)` calls it "a system and service manager". Lab 1 shows it: PID 1, parent 0, command `systemd`.
+Module 2 introduced PID 1: the first process the kernel starts, whose job is to bring up everything else. On Ubuntu, PID 1 is **systemd**. `systemd(1)` calls it "a system and service manager". Lab 1 shows it: PID 1, parent 0, command `systemd`.
 
 systemd manages **units**. A **unit** is one thing systemd knows how to manage, described by a small text file. The types listed in `systemd(1)` are: `service`, `socket`, `target`, `device`, `mount`, `automount`, `timer`, `swap`, `path`, `slice` and `scope`. On my VM (Lab 1): 169 services, 117 devices, 56 targets, 23 sockets, 21 mounts, 17 timers, and a few others. So systemd manages more than daemons: it also knows about mounts, devices and timers.
 
@@ -58,15 +58,15 @@ Type=notify
 WantedBy=multi-user.target
 ```
 
-The parts you need to know:
+The parts that matter:
 
 - **`ExecStart=`**: the command to run.
 - **`Type=`**: how systemd knows the service is "up". `simple` (the default when `ExecStart=` is set): up as soon as the process is forked. `forking`: up when the launched process exits, because it forked a daemon (the page says its use "is discouraged"). `oneshot`: the process runs and exits, and the unit is done afterwards. `notify`: the program tells systemd when it is ready, by sending a `READY=1` message (`systemd.service(5)`). `sshd` uses `notify`.
 - **`After=`** is **ordering only**: "start me after X", without requiring X. **`Wants=`** says "also start X, but I can run if X fails". **`Requires=`** is stricter: if X fails to start, I do not start (`systemd.unit(5)`). Ordering and requirement are two separate ideas.
-- **`Restart=`**: what systemd does when the process ends. The values are `no` (default), `on-success`, `on-failure`, `on-abnormal`, `on-watchdog`, `on-abort` and `always`. `on-failure` restarts after a non-zero exit, a death by signal, or a timeout. A service that you stop yourself with `systemctl stop` is not restarted. **`RestartSec=`** is the wait before a restart (default 100 ms).
+- **`Restart=`**: what systemd does when the process ends. The values are `no` (default), `on-success`, `on-failure`, `on-abnormal`, `on-watchdog`, `on-abort` and `always`. `on-failure` restarts after a non-zero exit, a death by signal, or a timeout. A service stopped by hand with `systemctl stop` is not restarted. **`RestartSec=`** is the wait before a restart (default 100 ms).
 - **`WantedBy=`** (in `[Install]`) is what `systemctl enable` uses (below).
 
-**Where unit files live** (`systemd.unit(5)`): `/etc/systemd/system` for the administrator's own, `/usr/lib/systemd/system` for those installed by packages, with `/run/systemd/system` and `/usr/local/lib/systemd/system` also searched. "Unit files found in directories listed earlier override files with the same name": your files in `/etc` win.
+**Where unit files live** (`systemd.unit(5)`): `/etc/systemd/system` for the administrator's own, `/usr/lib/systemd/system` for those installed by packages, with `/run/systemd/system` and `/usr/local/lib/systemd/system` also searched. "Unit files found in directories listed earlier override files with the same name": files in `/etc` win.
 
 **Drop-ins.** To change a packaged unit without editing it, add a folder `NAME.service.d/` containing `*.conf` files; they are merged on top of the original. `systemctl edit NAME` creates one. Labs 4 and 5 use drop-ins.
 
@@ -86,7 +86,7 @@ The parts you need to know:
 
 `systemctl(1)`: "Enabling and starting units is orthogonal": they are independent. `enable --now` does both. **Starting** is about now; **enabling** is about the next boot. Lab 3 shows the four combinations.
 
-**`daemon-reload`:** systemd keeps units in memory. If you change a file, it keeps using its old copy until you tell it, and it warns you when it notices (Lab 3 prints `Warning: The unit file ... changed on disk. Run 'systemctl daemon-reload'`).
+**`daemon-reload`:** systemd keeps units in memory. If a file changes, systemd keeps using its old copy until told to reload, and it warns when it notices (Lab 3 prints `Warning: The unit file ... changed on disk. Run 'systemctl daemon-reload'`).
 
 ### Targets
 
@@ -98,7 +98,7 @@ Lab 1 shows something odd: `ssh.service` is **`disabled`** and still `active (ru
 
 ### Resource control: cgroups, again
 
-In module 8 you wrote to `memory.max`, `pids.max` and `cpu.max` by hand. **systemd does that for you:** every service gets its own cgroup (`/system.slice/NAME.service`), and these settings fill the files (`systemd.resource-control(5)`: "Internally, this relies on the Linux Control Groups"):
+Module 8 wrote to `memory.max`, `pids.max` and `cpu.max` by hand. **systemd does that automatically:** every service gets its own cgroup (`/system.slice/NAME.service`), and these settings fill the files (`systemd.resource-control(5)`: "Internally, this relies on the Linux Control Groups"):
 
 | Setting | Does | The cgroup file |
 |---|---|---|
@@ -107,7 +107,7 @@ In module 8 you wrote to `memory.max`, `pids.max` and `cpu.max` by hand. **syste
 | `CPUQuota=20%` | at most 20% of one CPU; above 100% allows several CPUs | `cpu.max` |
 | `TasksMax=` | the most tasks (processes and threads) | `pids.max` |
 
-**Hard versus soft** is the same distinction as module 8: `MemoryMax` kills, `MemoryHigh` slows. The kill, in Lab 4, is the same OOM kill you saw in module 4 and 8.
+**Hard versus soft** is the same distinction as module 8: `MemoryMax` kills, `MemoryHigh` slows. The kill, in Lab 4, is the same OOM kill as in modules 4 and 8.
 
 ### Sandboxing: a few lines of defence
 
@@ -138,7 +138,7 @@ In Lab 6 my first version of the timer's service said `ExecStart=/bin/bash -c 'e
 
 - **systemd versus init scripts and cron.** A shell script in `/etc/init.d` starts a program but does not supervise it; systemd tracks the process and its children in a cgroup, restarts, orders by dependency, limits and logs. The price: a large system with its own vocabulary, and one program (PID 1) that everything depends on. (The comparison with older init systems is general knowledge; I did not run one.)
 - **Restart policy.** `Restart=always` hides crashes; `on-failure` is the usual choice. A crash loop is stopped by the **start limit**: in Lab 3, after three quick failures systemd logs `Start request repeated too quickly` and leaves the unit `failed`. That protects the machine from a service that fails instantly forever; the cost is that a real fix needs `reset-failed`.
-- **Limits.** A hard `MemoryMax` protects the machine and can kill a healthy service during a peak; a soft `MemoryHigh` slows it instead. Choose by what you can afford to lose.
+- **Limits.** A hard `MemoryMax` protects the machine and can kill a healthy service during a peak; a soft `MemoryHigh` slows it instead. The choice depends on what the service can afford to lose.
 - **Sandboxing.** Each option removes a way to do harm and a way to work: a service that must write to `/etc` breaks under `ProtectSystem=strict`. The practical method is to add options one at a time and test.
 - **Services versus containers.** A sandboxed systemd service uses the same kernel features as a container (mount namespace, seccomp, cgroups) but shares the host's files and packages. A container ships its own userland (modules 1 and 8).
 
@@ -148,9 +148,9 @@ In Lab 6 my first version of the timer's service said `ExecStart=/bin/bash -c 'e
 
 ### The journal
 
-Programs have always written messages: to a file, to the terminal, to `syslog`. **`systemd-journald`** is the service that collects them in one place, called the **journal**. It gathers kernel messages, `syslog` calls, the program's **standard output and error** (`systemd-journald.service(8)`), and stores each entry **with fields**: the message, a **priority** (a number from 0 "emergency" to 7 "debug", the traditional syslog scale), the program name, the PID, the unit, and more. Lab 7 shows one entry as fields. Because it is structured, you can ask for "errors from this unit since an hour ago" instead of using `grep`.
+Programs have always written messages: to a file, to the terminal, to `syslog`. **`systemd-journald`** is the service that collects them in one place, called the **journal**. It gathers kernel messages, `syslog` calls, the program's **standard output and error** (`systemd-journald.service(8)`), and stores each entry **with fields**: the message, a **priority** (a number from 0 "emergency" to 7 "debug", the traditional syslog scale), the program name, the PID, the unit, and more. Lab 7 shows one entry as fields. Because it is structured, a query can ask for "errors from this unit since an hour ago" instead of using `grep`.
 
-The journal is a **binary** format: you read it with `journalctl`, not with `cat`.
+The journal is a **binary** format: it is read with `journalctl`, not with `cat`.
 
 | Command | Does |
 |---|---|
@@ -174,9 +174,9 @@ Ubuntu also runs **`rsyslog`**, which writes the classic text files: `/var/log/s
 
 ### Approaches and trade-offs
 
-- **Binary journal versus text files.** The journal is searchable by field and cannot be edited by a stray `sed`, but needs `journalctl`. Text files work with every tool, but you find things with `grep` and guesswork. Ubuntu keeps both.
-- **Volatile versus persistent.** Volatile logs vanish at the reboot, which is exactly when you want to read them after a crash. Persistent logs use disk; cap them with `SystemMaxUse=`.
-- **Central logging.** On more than a few machines, you ship logs to a central place, because a machine that has failed cannot tell you why. I did not set one up; this is general practice.
+- **Binary journal versus text files.** The journal is searchable by field and cannot be edited by a stray `sed`, but needs `journalctl`. Text files work with every tool, but finding things takes `grep` and guesswork. Ubuntu keeps both.
+- **Volatile versus persistent.** Volatile logs vanish at the reboot, which is exactly when they are wanted after a crash. Persistent logs use disk; cap them with `SystemMaxUse=`.
+- **Central logging.** On more than a few machines, logs are shipped to a central place, because a machine that has failed cannot say why. I did not set one up; this is general practice.
 
 ---
 
@@ -184,7 +184,7 @@ Ubuntu also runs **`rsyslog`**, which writes the classic text files: `/var/log/s
 
 ### The layers
 
-A disk, to the kernel, is a **block device** (module 6): a numbered row of fixed-size blocks, with no idea of files. To store files you stack layers:
+A disk, to the kernel, is a **block device** (module 6): a numbered row of fixed-size blocks, with no idea of files. Storing files takes a stack of layers:
 
 ![Diagram: storage layers from files and folders down to the filesystem, an optional LVM volume, a partition and the disk.](images/d11_1.png)
 
@@ -203,23 +203,23 @@ A **partition** is a slice of a disk with its own device name (`sda1`). The **pa
 
 ### Growing
 
-A filesystem does not grow by itself when its device does. Lab 8 enlarges the file, and `df` still says 172 MB. You must tell the filesystem: **`resize2fs`** can grow a mounted ext4 ("it can be used to expand the size of the mounted file system"); shrinking needs it unmounted (`resize2fs(8)`).
+A filesystem does not grow by itself when its device does. Lab 8 enlarges the file, and `df` still says 172 MB. The filesystem has to be told: **`resize2fs`** can grow a mounted ext4 ("it can be used to expand the size of the mounted file system"); shrinking needs it unmounted (`resize2fs(8)`).
 
-### LVM: volumes you can resize
+### LVM: volumes that can be resized
 
 **LVM** (Logical Volume Manager) adds a flexible layer between disks and filesystems. Its three concepts (`lvm(8)`):
 
 - a **physical volume (PV)** is a disk or partition given to LVM;
 - a **volume group (VG)** is "a collection of one or more physical devices": a pool of space;
-- a **logical volume (LV)** is a virtual block device, carved out of the pool. You put a filesystem on it.
+- a **logical volume (LV)** is a virtual block device, carved out of the pool. A filesystem goes on it.
 
 ![Diagram: LVM: physical volumes feed a volume group, which is sliced into logical volumes that carry filesystems.](images/d11_2.png)
 
-What this buys you: you can **grow** a volume while it is mounted (`lvextend -r` grows the volume and then the filesystem: `-r` "resize the fs using the fs-specific resize command"), **add a disk** to the pool when it is full (`vgextend`), and take a **snapshot**, a frozen view of the volume that uses space only for what changes afterwards (the copy-on-write idea of module 4). Lab 9 does all three.
+What this buys: a volume can **grow** while it is mounted (`lvextend -r` grows the volume and then the filesystem: `-r` "resize the fs using the fs-specific resize command"), **add a disk** to the pool when it is full (`vgextend`), and take a **snapshot**, a frozen view of the volume that uses space only for what changes afterwards (the copy-on-write idea of module 4). Lab 9 does all three.
 
 ### Approaches and trade-offs
 
-- **Plain partitions versus LVM.** Plain partitions are simple and have no extra layer to understand or break. LVM costs a layer and some vocabulary, and in return you resize without repartitioning. On cloud machines, many images use plain partitions and grow them with a tool; I did not look at that.
+- **Plain partitions versus LVM.** Plain partitions are simple and have no extra layer to understand or break. LVM costs a layer and some vocabulary, and in return volumes resize without repartitioning. On cloud machines, many images use plain partitions and grow them with a tool; I did not look at that.
 - **Filesystem choice.** ext4 is the default on Ubuntu and what I used. Others (xfs, btrfs) have different strengths; for example, I believe XFS can grow but not shrink. (Not verified; I did not use them.)
 - **UUID versus device name.** A UUID follows the filesystem; `/dev/sdb1` follows the order in which the kernel found the disks.
 - **`nofail` versus failing the boot.** `nofail` lets the machine start without an optional data disk, and then the service that needs the disk runs on an empty folder. For a required disk, leave it off.
@@ -363,7 +363,7 @@ Startup finished in 1.736s (kernel) + 57.447s (userspace) = 59.183s
 
 **How to read it.**
 
-- The first line of `systemctl cat` is the file's **path**: a package-owned unit under `/usr/lib/systemd/system`. The pieces from the table in section 2 are all here. Beyond those: `ExecStartPre=/usr/sbin/sshd -t` **tests the configuration before every start** (a broken `sshd_config` makes the start fail instead of locking you out); `KillMode=process` makes systemd stop only the main process, so existing ssh sessions survive a restart (my reading of the name; I did not test it); `RestartPreventExitStatus=255` skips the restart for that exit code.
+- The first line of `systemctl cat` is the file's **path**: a package-owned unit under `/usr/lib/systemd/system`. The pieces from the table in section 2 are all here. Beyond those: `ExecStartPre=/usr/sbin/sshd -t` **tests the configuration before every start** (a broken `sshd_config` makes the start fail instead of locking the administrator out); `KillMode=process` makes systemd stop only the main process, so existing ssh sessions survive a restart (my reading of the name; I did not test it); `RestartPreventExitStatus=255` skips the restart for that exit code.
 - `systemctl show` prints **properties** in `NAME=value` form, good for scripts. `ControlGroup=/system.slice/ssh.service`, and **the file `cgroup.procs` in that folder lists PID 983**: the unit's cgroup is a real cgroup directory, the one from module 8.
 - The `●` and `○` before the units in the dependency list: filled means active, hollow means inactive (my reading; I did not look it up). `ssh.socket` is a socket unit, `loaded active running`.
 - `default.target` is a link to `graphical.target`.
@@ -473,7 +473,7 @@ Dec 24 18:45:17 course-lab systemd[1]: flaky.service: Failed with result 'exit-c
 - **Crash:** `kill -9` makes the process die with `status=9/KILL`; systemd logs `Failed with result 'signal'`, waits `RestartSec` (1 s) and starts a **new process** (new PID; `NRestarts=1`). That is `Restart=on-failure`.
 - **Stop:** when we stop it ourselves, it stays `inactive`, no restart.
 - **Enable:** `enable` created **a symlink** in `multi-user.target.wants/`, pointing at the unit file; the unit is `enabled` but still `inactive`. At the next boot `multi-user.target` "wants" it, so it will start. `disable` removes the link. This is all `enable` does, and it is why `[Install]` has `WantedBy=`.
-- **Reload:** after editing the file, `systemctl status` warns that the unit **changed on disk** and the running manager still reports `RestartUSec 1s`. Only after `daemon-reload` does it show `5s`. (The new value applies to later restarts; I did not test that.) In my first try I read the property of a unit that was not loaded in memory, and it showed the new value at once: an inactive unit is loaded fresh from disk when you query it, so the warning shows up only for **loaded** units.
+- **Reload:** after editing the file, `systemctl status` warns that the unit **changed on disk** and the running manager still reports `RestartUSec 1s`. Only after `daemon-reload` does it show `5s`. (The new value applies to later restarts; I did not test that.) In my first try I read the property of a unit that was not loaded in memory, and it showed the new value at once: an inactive unit is loaded fresh from disk when it is queried, so the warning shows up only for **loaded** units.
 - **Crash loop:** `flaky` exits with status 3 at once. With `StartLimitBurst=3` within `StartLimitIntervalSec=10` systemd gives up after the third restart: `Start request repeated too quickly`, and the unit becomes **`failed`**. `reset-failed` clears the mark. (The names `StartLimit...` are from the unit I wrote; I did not look them up in `systemd.unit(5)`.)
 
 ### Lab 4: Resource limits (memory, CPU, tasks)
@@ -523,7 +523,7 @@ unit state: failed result=oom-kill
 
 **How to read it.**
 
-- **The unit file's words became cgroup files:** `MemoryMax=50M` is `memory.max=52428800` (50 × 1024 × 1024 bytes), `TasksMax=20` is `pids.max=20`, `CPUQuota=20%` is `cpu.max=20000 100000`: 20 000 microseconds of CPU in every 100 000-microsecond period. **These are the same files, in the same format, that you wrote by hand in module 8.**
+- **The unit file's words became cgroup files:** `MemoryMax=50M` is `memory.max=52428800` (50 × 1024 × 1024 bytes), `TasksMax=20` is `pids.max=20`, `CPUQuota=20%` is `cpu.max=20000 100000`: 20 000 microseconds of CPU in every 100 000-microsecond period. **These are the same files, in the same format, that module 8 wrote by hand.**
 - **CPU:** a loop that would use about 5000 ms of CPU in 5 seconds used **999 ms**: 20%. `nr_throttled: 110` counts the periods in which the group ran out of its share and was paused.
 - **Memory:** a program that tries to grow to 200 MB inside a 50 MB limit is killed. The journal says so in words: `A process of this unit has been killed by the OOM killer`, status `9/KILL`, result `oom-kill`. This is the cgroup OOM kill from modules 4 and 8, reported by systemd. `MemorySwapMax=0` keeps the unit out of swap so the kill is immediate (the VM has no swap anyway).
 - `systemd-run` creates a **transient unit** (no file, gone after use) from the command line: a quick way to test a property. `--collect` unloads the unit even if it failed; I left it off for `hog` so that I could read its state.
@@ -598,7 +598,7 @@ mount namespace, PID 1: mnt:[4026531841]   sandboxed unit: mnt:[4026532206]
 **How to read it.**
 
 - **Score:** the plain unit scores **9.6, UNSAFE**; with twelve lines of sandbox settings it scores **2.9, OK**, and the service **still runs**. (I did not read the whole table of `systemd-analyze security`; I used only the final line.)
-- **What the service looks like from inside:** its user is **`hello-loop`**, a dynamic user with UID **63965**, not root; `NoNewPrivs=1` (module 9); `Seccomp=2` (filter mode, module 9) and `CapBnd=0000000000000000`: **no capability at all**. Those are the same `/proc/PID/status` lines you read in module 9, for a program that was never touched by your own code.
+- **What the service looks like from inside:** its user is **`hello-loop`**, a dynamic user with UID **63965**, not root; `NoNewPrivs=1` (module 9); `Seccomp=2` (filter mode, module 9) and `CapBnd=0000000000000000`: **no capability at all**. Those are the same `/proc/PID/status` lines read in module 9, for a program that was never touched by hand-written setup code.
 - **The sandbox restricts for real:** without it, a root service writes to `/etc`, reads `/root/secret-demo`, sees the host's `/tmp/host-marker` and 197 entries in `/dev`. With the options: `/etc` is **`Read-only file system`**, `/root` is empty (`No such file or directory`), `/tmp` is **a private one without the marker**, and `/dev` has **18 entries** instead of 197.
 - **How it is done:** the sandboxed unit's **mount namespace** (`mnt:[4026532206]`) **differs from PID 1's** (`mnt:[4026531841]`). systemd builds the private view with the namespace tools from module 8. A sandbox is not a new idea; it is the same kernel features, switched on by a one-line option.
 
@@ -658,7 +658,7 @@ Normalized form: *-*-* 00:00:00
 - `list-timers` shows `NEXT`, `LEFT`, `LAST`, `PASSED`, the timer, and the unit it activates (`tick.service`). In an earlier run of this lab, I sampled the table 28 **milliseconds** after a run and the `NEXT` and `LEFT` columns showed `-`; I believe systemd had not yet worked out the next time (not verified). Waiting 28 seconds instead of 24 avoided it here.
 - **The `%` mistake:** my first version had `date +%T`, and the log said `tick at /tmp` (section 2). The version above uses `%%T` and prints the time.
 - `systemd-analyze calendar` is a **calculator for schedules**: `Mon..Fri 09:30` means `Mon..Fri *-*-* 09:30:00`; the next run is Friday 25 December 09:30 (today, 24 December, was a Thursday); `daily` means every day at midnight.
-- Ubuntu already ships timers: `logrotate.timer`, `man-db.timer`, `apt-daily-upgrade.timer` (the automatic updates from module 10) and more. Which ones come first in the list depends on when you look.
+- Ubuntu already ships timers: `logrotate.timer`, `man-db.timer`, `apt-daily-upgrade.timer` (the automatic updates from module 10) and more. Which ones come first in the list depends on when the list is read.
 
 ### Lab 7: The journal
 
@@ -852,7 +852,7 @@ cleanup: loop devices=0 fstab lines with labdata=0
 - **A file as a disk:** `truncate -s 200M` makes a **sparse file**: 200 MB apparent size, **0 KB allocated**. `losetup` presents it as `/dev/loop0`, a block device (module 6). `mkfs.ext4` formats it, and `blkid` prints a **UUID** and the label. After we wrote 50 MB, the image has **67 804 KB** allocated: only the used blocks cost real space (50 MB of data plus the filesystem's own structures; I did not break down the rest).
 - **Capacity:** the filesystem reports **172 MB** of a 200 MB device (the rest is the filesystem's own structures such as the inode tables and journal; I did not measure each). **2560 reserved of 51200 blocks: 5%.**
 - **`fstab`:** after `umount`, the mount is gone; **`mount -a`** mounts everything in `fstab`, which is what boot does. If it works here, boot will mount it too.
-- **`findmnt --verify`** reads `fstab` **before** you reboot and flags problems: here the UUID that does not exist and the missing mount point (`[E]`). The `[W]` says systemd still uses the **old** version of `fstab` until `daemon-reload`: `systemd` turns `fstab` lines into `.mount` units, and caches them, like any unit. (The wording of the warning, cut at 120 characters in my output, continues with `use 'systemctl daemon-reload' to reload`.)
+- **`findmnt --verify`** reads `fstab` **before** a reboot and flags problems: here the UUID that does not exist and the missing mount point (`[E]`). The `[W]` says systemd still uses the **old** version of `fstab` until `daemon-reload`: `systemd` turns `fstab` lines into `.mount` units, and caches them, like any unit. (The wording of the warning, cut at 120 characters in my output, continues with `use 'systemctl daemon-reload' to reload`.)
 - **Growing:** after the image becomes 400 MB, the filesystem **still says 172 MB** until `resize2fs` runs. It then reports **359M**, **with the data intact**, and while the filesystem was mounted.
 - **Finding the space hog:** `du -x -h --max-depth=1 | sort -h` lists the folders by size: `logs` (121 MB) is the culprit. `-x` stays on one filesystem. This is the first command to run when a disk fills.
 
@@ -1023,19 +1023,19 @@ What minibox **does not** have, and systemd does: restart on failure, a start li
 
 ## 8. Review questions
 
-**1. You wrote a new unit file and ran `systemctl start myapp`, and it runs. After a reboot it is not running. What did you forget? And what do you run after editing a unit file that is already loaded?**
+**1. A new unit file is written and `systemctl start myapp` runs it. After a reboot it is not running. What was forgotten? And what runs after editing a unit file that is already loaded?**
 
 *Answer:* `systemctl enable myapp` (or `enable --now`): `start` runs it now; `enable` creates the symlink that makes the boot start it (Lab 3). After editing a loaded unit, run `systemctl daemon-reload`, or systemd keeps using its old copy (Lab 3).
 
-**2. A service with `Restart=on-failure` crashes at once, every time. What does systemd do in the end, and how do you get it running again once fixed?**
+**2. A service with `Restart=on-failure` crashes at once, every time. What does systemd do in the end, and how does it get running again once fixed?**
 
-*Answer:* It restarts it a few times; past the start limit, it stops trying and marks the unit `failed` ("Start request repeated too quickly", Lab 3). After you fix the cause, run `systemctl reset-failed` and start it. Stopping it yourself with `systemctl stop` is never restarted.
+*Answer:* It restarts it a few times; past the start limit, it stops trying and marks the unit `failed` ("Start request repeated too quickly", Lab 3). After the cause is fixed, run `systemctl reset-failed` and start it. A service stopped by hand with `systemctl stop` is never restarted.
 
 **3. `MemoryMax=50M` and `MemoryHigh=50M` are not the same. What does each do, and where do the settings end up?**
 
 *Answer:* `MemoryMax` is a hard limit: the unit's processes are killed by the OOM killer when they exceed it (Lab 4). `MemoryHigh` is a soft throttle: the processes are slowed, not killed. Both are written into the unit's cgroup (`memory.max`, `memory.high`), the same files as module 8.
 
-**4. After a crash and a reboot, you want to see the errors from *before* the reboot. Which command, and when is it impossible?**
+**4. After a crash and a reboot, how are the errors from *before* the reboot shown? Which command, and when is it impossible?**
 
 *Answer:* `journalctl -b -1 -p err` (previous boot, errors and worse). It is impossible if the journal is volatile (`Storage=volatile`, or `auto` with no `/var/log/journal` folder), because logs in `/run/log/journal` disappear at reboot. (I did not run `-b -1`: the VM had one boot.)
 
